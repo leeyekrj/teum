@@ -23,9 +23,9 @@ struct Stream: Identifiable, Codable, Equatable {
     var connected:Bool? = nil
     var tint: Color {
         if let colorHex,let custom = Stream.color(colorHex) {return custom}
-        return switch source { case "claude": Color(red:0.88,green:0.57,blue:0.42)
+        return switch source { case "claude": profile.isEmpty ? Color(red:0.88,green:0.57,blue:0.42) : Color(red:0.90,green:0.56,blue:0.66)
         case "codex": profile.isEmpty ? Color(red:0.49,green:0.80,blue:0.71) : (profile.unicodeScalars.reduce(0){$0+Int($1.value)} % 2 == 0 ? Color(red:0.48,green:0.76,blue:0.91) : Color(red:0.39,green:0.79,blue:0.79))
-        case "agy": scope == "claude" ? Color(red:0.74,green:0.64,blue:0.96) : Color(red:0.48,green:0.70,blue:0.96)
+        case "agy": scope == "claude" ? Color(red:0.74,green:0.64,blue:0.96) : (profile.isEmpty ? Color(red:0.48,green:0.70,blue:0.96) : Color(red:0.38,green:0.76,blue:0.95))
         case "grok": Color(red:0.89,green:0.92,blue:0.96)
         default: Color(red:0.83,green:0.69,blue:0.94) }
     }
@@ -39,7 +39,7 @@ struct Stream: Identifiable, Codable, Equatable {
         switch source {
         case "claude": "Claude Code"
         case "codex": profile.isEmpty ? "개인 계정" : profile+" 프로필"
-        case "agy": scope == "claude" ? "Claude · GPT" : "Gemini"
+        case "agy": scope == "claude" ? "Claude · GPT" : (profile.isEmpty ? "Gemini" : "Gemini · "+profile)
         case "grok": "Grok · Grok Bot"
         default: "월간 크레딧"
         }
@@ -243,6 +243,20 @@ enum WindowLogic {
             return nil
         }}.min()
     }
+    /// Streams whose reset boundary just passed (within 90s) and have not yet
+    /// fetched a post-reset reading, so reset rechecks do not poll unrelated accounts.
+    static func dueResetStreamIDs(streams:[Stream],readings:[String:Reading],now:Date = .now)->Set<String> {
+        var ids = Set<String>()
+        for stream in streams where stream.connected != false {
+            guard let snapshot = readings[stream.id]?.snapshot else { continue }
+            let due = snapshot.windows.contains { window in
+                guard let reset = window.resetsAt else { return false }
+                return reset <= now && now.timeIntervalSince(reset) < 90 && snapshot.fetchedAt < reset
+            }
+            if due { ids.insert(stream.id) }
+        }
+        return ids
+    }
     static func exact(_ date: Date?) -> String {
         guard let date else { return "제공되지 않음" }
         return DateFormats.formatter("M월 d일 (E) HH:mm:ss").string(from:date)
@@ -274,6 +288,10 @@ enum WindowLogic {
     private var cache: [String: UsageSnapshot] = [:]
     private var timer: Timer?
     private var resetTimer:Timer?
+    private var externalWatcher: DispatchSourceFileSystemObject?
+    private var externalWatchFD: Int32 = -1
+    private var externalDebounce: DispatchWorkItem?
+    private var lastExternalMTime: Date?
     var didRefresh: (() -> Void)?
     var previewNotice: ((IslandNotice)->Void)?
     var visible: [Stream] { prefs.streams.filter { $0.visible && $0.hoverVisible != false && (prefs.showExcluded || $0.warns) } }
@@ -312,7 +330,8 @@ enum WindowLogic {
         self.prefs = (try? Data(contentsOf:self.directory.appendingPathComponent("settings.json"))).flatMap(Preferences.read) ?? CodexProfiles.initial()
         if !ephemeral {
             let existing = Set(prefs.streams.map(\.id))
-            prefs.streams += CodexProfiles.discover().filter{!existing.contains($0.id)}
+            prefs.streams += (CodexProfiles.discover() + CodexProfiles.discoverAGY()).filter{!existing.contains($0.id)}
+            prefs.streams = CodexProfiles.merged(prefs.streams,adding:CodexProfiles.discoverClaude())
         }
         cache = (try? decoder.decode([String:UsageSnapshot].self,from:Data(contentsOf:self.directory.appendingPathComponent("readings.json")))) ?? [:]
         history = (try? decoder.decode([String:[Sample]].self,from:Data(contentsOf:self.directory.appendingPathComponent("history.json")))) ?? [:]
@@ -339,6 +358,7 @@ enum WindowLogic {
         }
         for (id,snapshot) in cache { readings[id] = Reading(snapshot:snapshot) }
         for stream in prefs.streams where stream.connected == false {readings[stream.id] = Reading(error:"Teum 연결 해제됨");cache.removeValue(forKey:stream.id)}
+        if !ephemeral { _ = mergeExternalReadings(notify:false) }
     }
     static func filtered(_ windows: [UsageWindow],for stream: Stream) -> [UsageWindow] {
         guard stream.source == "agy" else { return windows }
@@ -374,9 +394,97 @@ enum WindowLogic {
         let snapshots = prefs.streams.filter{$0.connected != false}.compactMap{readings[$0.id]?.snapshot}
         guard let date = WindowLogic.nextResetCheck(snapshots) else{return}
         resetTimer = Timer.scheduledTimer(withTimeInterval:max(0.5,date.timeIntervalSinceNow),repeats:false) {[weak self] _ in
-            Task {@MainActor in await self?.refresh()}
+            Task {@MainActor in
+                guard let self else{return}
+                let due = WindowLogic.dueResetStreamIDs(streams:self.prefs.streams,readings:self.readings)
+                if !due.isEmpty { await self.refresh(only:due) }
+                else { self.scheduleResetCheck() }
+            }
         }
         resetTimer?.tolerance = 0.25
+    }
+    /// Watches `Application Support/Teum` for updates to `cli-readings.json`
+    /// written by `teum-cli refresh`, immediately syncing them into the live app.
+    func startWatchingExternalReadings() {
+        guard !ephemeral else { return }
+        externalWatcher?.cancel(); externalWatcher = nil
+        if externalWatchFD >= 0 { close(externalWatchFD); externalWatchFD = -1 }
+        try? FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        let fd = open(directory.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        externalWatchFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor:fd,eventMask:[.write,.rename,.attrib],queue:.main)
+        source.setEventHandler {[weak self] in
+            guard let self else { return }
+            self.externalDebounce?.cancel()
+            let work = DispatchWorkItem {[weak self] in _ = self?.mergeExternalReadings() }
+            self.externalDebounce = work
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.08,execute:work)
+        }
+        source.setCancelHandler { close(fd) }
+        externalWatcher = source
+        source.resume()
+    }
+    /// Merges newer snapshots and error states written to `cli-readings.json`
+    /// by `teum-cli` into the live store without triggering any network request.
+    @discardableResult
+    func mergeExternalReadings(notify:Bool = true) -> Bool {
+        guard !ephemeral else { return false }
+        let file = directory.appendingPathComponent("cli-readings.json")
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath:file.path),
+              let mtime = attrs[.modificationDate] as? Date else { return false }
+        if let last = lastExternalMTime, last == mtime { return false }
+        guard let data = try? Data(contentsOf:file) else { return false }
+        struct ExternalPayload: Decodable {
+            var attemptedAt: Double?
+            var streamAttemptedAt: [String: Double]?
+            var snapshots: [String: UsageSnapshot]?
+            var errors: [String: String]?
+        }
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
+        guard let payload = try? decoder.decode(ExternalPayload.self, from:data) else { return false }
+        lastExternalMTime = mtime
+        var changed = false
+        let snapshots = payload.snapshots ?? [:]
+        let errors = payload.errors ?? [:]
+        for stream in prefs.streams where stream.connected != false {
+            let id = stream.id
+            let attempt = payload.streamAttemptedAt?[id] ?? payload.attemptedAt ?? 0
+            if var value = snapshots[id] {
+                value.windows = Self.filtered(value.windows, for:stream)
+                let currentFetched = cache[id]?.fetchedAt.timeIntervalSince1970 ?? 0
+                if !value.windows.isEmpty && value.fetchedAt.timeIntervalSince1970 > currentFetched {
+                    readings[id] = Reading(snapshot:value)
+                    cache[id] = value
+                    if let w = WindowLogic.selected(value.windows,choice:stream.notchWindow), let remaining = WindowLogic.remaining(w) {
+                        var samples = history[id] ?? []
+                        samples.append(Sample(time:value.fetchedAt,remaining:remaining,windowID:w.id,reset:w.resetsAt))
+                        history[id] = Array(samples.suffix(288))
+                    }
+                    changed = true
+                }
+            }
+            let latestFetched = cache[id]?.fetchedAt.timeIntervalSince1970 ?? 0
+            if let err = errors[id], attempt > latestFetched {
+                var r = readings[id] ?? Reading()
+                if r.error != err {
+                    r.error = err; r.loading = false; readings[id] = r; changed = true
+                }
+            } else if errors[id] == nil, attempt > 0, latestFetched >= attempt - 1, readings[id]?.error != nil {
+                var r = readings[id] ?? Reading()
+                r.error = nil; r.loading = false; readings[id] = r; changed = true
+            }
+        }
+        if changed {
+            if let attempt = payload.attemptedAt {
+                let d = Date(timeIntervalSince1970:attempt)
+                if lastRefresh == nil || d > lastRefresh! { lastRefresh = d }
+            }
+            if notify {
+                dailyGoals.observe(prefs:prefs,readings:readings); save(); scheduleResetCheck(); recordCapacity(); didRefresh?()
+            }
+        }
+        return changed
     }
     func move(_ id: String,by delta: Int) {
         guard let i = prefs.streams.firstIndex(where:{$0.id == id}) else { return }
@@ -385,12 +493,13 @@ enum WindowLogic {
     }
     @discardableResult func discoverProfiles()->Int {
         let existing = Set(prefs.streams.map(\.id))
-        let found = CodexProfiles.discover().filter{!existing.contains($0.id)}
-        prefs.streams += found;save();return found.count
+        let found = (CodexProfiles.discover() + CodexProfiles.discoverAGY()).filter{!existing.contains($0.id)}
+        let claude = CodexProfiles.discoverClaude().filter{!existing.contains($0.id)}
+        prefs.streams = CodexProfiles.merged(prefs.streams+found,adding:claude);save();return found.count+claude.count
     }
     func setConnected(_ id:String,_ enabled:Bool) {
         guard let target = prefs.streams.first(where:{$0.id == id}) else{return}
-        let ids = prefs.streams.filter{target.source == "agy" ? $0.source == "agy" : $0.id == id}.map(\.id)
+        let ids = prefs.streams.filter{target.source == "agy" ? ($0.source == "agy" && $0.profile == target.profile) : $0.id == id}.map(\.id)
         for i in prefs.streams.indices where ids.contains(prefs.streams[i].id) {
             let key = prefs.streams[i].id
             prefs.streams[i].connected = enabled
@@ -399,45 +508,76 @@ enum WindowLogic {
         }
         save()
     }
-    func refresh() async {
+    func refresh(only streamIDs: Set<String>? = nil, manual: Bool = false, ignoreCooldown: Bool = false) async {
         guard !refreshing && !ephemeral else { return }
+        _ = mergeExternalReadings(notify:false)
+        let targetStreams = prefs.streams.filter { stream in
+            guard stream.visible && stream.connected != false else { return false }
+            if let streamIDs, !streamIDs.contains(stream.id) { return false }
+            if !manual && streamIDs == nil && stream.source == "claude",
+               let existing = readings[stream.id], existing.error == nil, let fetched = existing.snapshot?.fetchedAt {
+                let minSpacing = min(300, max(120, prefs.refreshMinutes * 60 - 45))
+                if Date().timeIntervalSince(fetched) < minSpacing { return false }
+            }
+            return true
+        }
+        guard !targetStreams.isEmpty else { scheduleResetCheck(); return }
         refreshing = true
-        let streams = prefs.streams.filter{$0.visible && $0.connected != false}
-        for stream in streams { var r = readings[stream.id] ?? Reading(); r.loading = true; readings[stream.id] = r }
-        // AGY's two rows share one read, never two CLI launches per cycle.
+        let priorErrors = Set(targetStreams.filter { readings[$0.id]?.error != nil }.map(\.id))
+        for stream in targetStreams { var r = readings[stream.id] ?? Reading(); r.loading = true; readings[stream.id] = r }
+        // AGY's default two rows share one read; separate AGY profiles run once per profile.
         var sources: [Stream] = []
-        var agyAdded = false
-        for s in streams {
-            if s.source == "agy" { if agyAdded { continue }; agyAdded = true }
+        var agyProfiles = Set<String>()
+        for s in targetStreams {
+            if s.source == "agy" { if !agyProfiles.insert(s.profile).inserted { continue } }
             sources.append(s)
         }
+        let claudeSources = sources.filter { $0.source == "claude" }
+        let otherSources = sources.filter { $0.source != "claude" }
         let dir = directory
-        await withTaskGroup(of:(String,UsageSnapshot?,String?).self) { group in
-            for stream in sources {
+        await withTaskGroup(of:[(String,UsageSnapshot?,String?)].self) { group in
+            for stream in otherSources {
+                let fresh = manual || priorErrors.contains(stream.id)
                 group.addTask {
-                    do { return (stream.id,try await Collector.fetch(stream,directory:dir),nil) }
-                    catch { return (stream.id,nil,Collector.message(error,source:stream.source)) }
+                    do { return [(stream.id,try await Collector.fetch(stream,directory:dir,forceFreshCredentials:fresh,allowRenewal:true,ignoreCooldown:ignoreCooldown),nil)] }
+                    catch { return [(stream.id,nil,Collector.message(error,source:stream.source))] }
                 }
             }
-            for await (id,snapshot,error) in group {
-                guard let original = streams.first(where:{$0.id == id}) else { continue }
-                let targets = original.source == "agy" ? streams.filter({$0.source == "agy"}) : [original]
-                for stream in targets {
-                    guard prefs.streams.first(where:{$0.id == stream.id})?.connected != false else{continue}
-                    var value = snapshot
-                    if var v = value { v.windows = Self.filtered(v.windows,for:stream); value = v }
-                    if let value, !value.windows.isEmpty {
-                        readings[stream.id] = Reading(snapshot:value)
-                        cache[stream.id] = value
-                        if let w = WindowLogic.selected(value.windows,choice:stream.notchWindow), let remaining = WindowLogic.remaining(w) {
-                            var samples = history[stream.id] ?? []
-                            samples.append(Sample(time:value.fetchedAt,remaining:remaining,windowID:w.id,reset:w.resetsAt))
-                            history[stream.id] = Array(samples.suffix(288))
+            if !claudeSources.isEmpty {
+                // Serialize Claude sign-ins (personal + team on same IP/email) with a short
+                // gap to avoid burst 429s from `/api/oauth/usage`.
+                group.addTask {
+                    var results: [(String,UsageSnapshot?,String?)] = []
+                    for (index, stream) in claudeSources.enumerated() {
+                        if index > 0 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                        let fresh = manual || priorErrors.contains(stream.id)
+                        do { results.append((stream.id,try await Collector.fetch(stream,directory:dir,forceFreshCredentials:fresh,allowRenewal:true,ignoreCooldown:ignoreCooldown),nil)) }
+                        catch { results.append((stream.id,nil,Collector.message(error,source:stream.source))) }
+                    }
+                    return results
+                }
+            }
+            for await batch in group {
+                for (id,snapshot,error) in batch {
+                    guard let original = targetStreams.first(where:{$0.id == id}) else { continue }
+                    let targets = original.source == "agy" ? targetStreams.filter({$0.source == "agy" && $0.profile == original.profile}) : [original]
+                    for stream in targets {
+                        guard prefs.streams.first(where:{$0.id == stream.id})?.connected != false else{continue}
+                        var value = snapshot
+                        if var v = value { v.windows = Self.filtered(v.windows,for:stream); value = v }
+                        if let value, !value.windows.isEmpty {
+                            readings[stream.id] = Reading(snapshot:value)
+                            cache[stream.id] = value
+                            if let w = WindowLogic.selected(value.windows,choice:stream.notchWindow), let remaining = WindowLogic.remaining(w) {
+                                var samples = history[stream.id] ?? []
+                                samples.append(Sample(time:value.fetchedAt,remaining:remaining,windowID:w.id,reset:w.resetsAt))
+                                history[stream.id] = Array(samples.suffix(288))
+                            }
+                        } else {
+                            var r = readings[stream.id] ?? Reading()
+                            r.error = error ?? "이 모델 그룹의 한도를 받지 못했어요. 다음 새로고침에서 다시 확인합니다."
+                            r.loading = false; readings[stream.id] = r
                         }
-                    } else {
-                        var r = readings[stream.id] ?? Reading()
-                        r.error = error ?? "이 모델 그룹의 한도를 받지 못했어요. 다음 새로고침에서 다시 확인합니다."
-                        r.loading = false; readings[stream.id] = r
                     }
                 }
             }
@@ -535,7 +675,7 @@ enum WindowLogic {
 }
 
 enum Collector {
-    static func fetch(_ stream: Stream,directory: URL) async throws -> UsageSnapshot {
+    static func fetch(_ stream: Stream,directory: URL,forceFreshCredentials: Bool = false,allowRenewal: Bool = true,ignoreCooldown: Bool = false) async throws -> UsageSnapshot {
         guard stream.connected != false else{throw FetchError.disconnected}
         if stream.source == "codex" {
             let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(stream.profile.isEmpty ? ".codex" : ".codex-\(stream.profile)")
@@ -546,11 +686,7 @@ enum Collector {
             return snapshot
         }
         if stream.source == "claude" {
-            guard let token = LocalCredentials.claudeOAuthToken() else {
-                if LocalCredentials.claudeCredentialState() == .needsAuthorization { throw FetchError.keychain }
-                throw FetchError.missing
-            }
-            return try await ClaudeProvider.usage(token:token,plan:LocalCredentials.claudePlanName())
+            return try await fetchClaude(stream,directory:directory,forceFreshCredentials:forceFreshCredentials,allowRenewal:allowRenewal,ignoreCooldown:ignoreCooldown)
         }
         let config = ConfigStore(fileURL:directory.appendingPathComponent("collector.json"))
         if stream.source == "grok" {
@@ -563,19 +699,98 @@ enum Collector {
             return value
         }
         guard stream.source == "agy" || stream.source == "kiro" else{throw FetchError.missing}
+        if stream.source == "agy", !stream.profile.isEmpty {
+            let home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".agy-\(stream.profile)")
+            guard AntigravityCLI.credentialStore(home:home) != nil else { throw FetchError.missing }
+            guard let snapshot = await AntigravityCLI.read(home:home) else {
+                throw ProviderError.sessionExpired("AGY 프로필(\(stream.profile))의 사용량을 읽지 못했어요.")
+            }
+            return snapshot
+        }
         return try await ProviderRegistry.make(stream.source == "agy" ? .antigravity : .kiro).fetch(config:config)
     }
-    enum FetchError: Error { case missing,keychain,disconnected }
+    private static func fetchClaude(_ stream: Stream,directory: URL,forceFreshCredentials: Bool,allowRenewal: Bool,ignoreCooldown: Bool) async throws -> UsageSnapshot {
+        let folder: URL? = stream.profile.isEmpty ? nil : FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude-\(stream.profile)")
+        let service = folder.map(CodexProfiles.claudeService) ?? LocalCredentials.claudeService
+        var cred = LocalCredentials.claudeCredential(service:service,fresh:forceFreshCredentials)
+        switch cred.state {
+        case .needsAuthorization: throw FetchError.keychain
+        case .signedOut: throw FetchError.signedOut
+        case .missing: throw FetchError.missing
+        case .available: break
+        }
+        // Renew expired OAuth access tokens via Claude Code itself before calling
+        // `/api/oauth/usage`; sending expired tokens repeatedly triggers long 429s.
+        if cred.isExpiredOrExpiring {
+            if allowRenewal {
+                _ = await ClaudeCodeRenewal.renewIfExpired(service:service)
+                cred = LocalCredentials.claudeCredential(service:service,fresh:true)
+            }
+            if cred.token == nil || cred.isExpiredOrExpiring {
+                throw FetchError.claudeExpired(profile:stream.profile)
+            }
+        }
+        guard let token = cred.token else { throw FetchError.missing }
+        let fp = RateLimitStore.fingerprint(token)
+        if !ignoreCooldown, let active = RateLimitStore.activeCooldown(for:stream.id,directory:directory,tokenFingerprint:fp) {
+            throw FetchError.rateLimitedUntil(active.until)
+        }
+        let localIdentity = LocalCredentials.claudeConfigIdentity(service:service)
+        do {
+            var snapshot = try await ClaudeProvider.usage(token:token,plan:cred.plan,localIdentity:localIdentity)
+            if let folder, let plan = CodexProfiles.claudePlanDisplayName(folder) { snapshot.planName = plan }
+            RateLimitStore.clear(for:stream.id,directory:directory)
+            return snapshot
+        } catch ProviderError.rateLimited {
+            let entry = RateLimitStore.record(for:stream.id,directory:directory,retryAfter:nil,tokenFingerprint:fp)
+            throw FetchError.rateLimitedUntil(entry.until)
+        } catch ProviderError.rateLimitedAfter(let seconds) {
+            let entry = RateLimitStore.record(for:stream.id,directory:directory,retryAfter:seconds,tokenFingerprint:fp)
+            throw FetchError.rateLimitedUntil(entry.until)
+        } catch ProviderError.unauthorized {
+            LocalCredentials.invalidateClaudeToken()
+            if allowRenewal {
+                let outcome = await ClaudeCodeRenewal.renewIfExpired(service:service)
+                if outcome == .renewed {
+                    let renewed = LocalCredentials.claudeCredential(service:service,fresh:true)
+                    if let freshToken = renewed.token, freshToken != token, !renewed.isExpiredOrExpiring {
+                        let freshFP = RateLimitStore.fingerprint(freshToken)
+                        do {
+                            var snapshot = try await ClaudeProvider.usage(token:freshToken,plan:renewed.plan,localIdentity:localIdentity)
+                            if let folder, let plan = CodexProfiles.claudePlanDisplayName(folder) { snapshot.planName = plan }
+                            RateLimitStore.clear(for:stream.id,directory:directory)
+                            return snapshot
+                        } catch ProviderError.rateLimited {
+                            let entry = RateLimitStore.record(for:stream.id,directory:directory,retryAfter:nil,tokenFingerprint:freshFP)
+                            throw FetchError.rateLimitedUntil(entry.until)
+                        } catch ProviderError.rateLimitedAfter(let seconds) {
+                            let entry = RateLimitStore.record(for:stream.id,directory:directory,retryAfter:seconds,tokenFingerprint:freshFP)
+                            throw FetchError.rateLimitedUntil(entry.until)
+                        }
+                    }
+                }
+            }
+            throw FetchError.claudeExpired(profile:stream.profile)
+        }
+    }
+    enum FetchError: Error { case missing,keychain,disconnected,signedOut,rateLimitedUntil(Date),claudeExpired(profile: String) }
     static func message(_ error: Error, source: String) -> String {
         if case FetchError.disconnected = error {return "Teum 연결 해제됨"}
+        if case FetchError.rateLimitedUntil(let until) = error {return RateLimitStore.message(until:until)}
+        if case FetchError.claudeExpired(let profile) = error {
+            let cmd = profile.isEmpty ? "claude" : "claude-\(profile)"
+            return "로그인 토큰이 만료됐어요. 터미널에서 `\(cmd)`를 한 번 실행하면 바로 갱신됩니다."
+        }
         if error is GrokDashboard.Failure {return GrokDashboard.message(error)}
         if case FetchError.keychain = error { return "키체인 접근이 필요해요. 아래 ‘클로드 연결 허용’을 눌러 주세요." }
+        if case FetchError.signedOut = error { return "Claude Code에서 로그아웃된 상태예요. ‘다시 로그인’으로 이 계정에 로그인해 주세요." }
         if case FetchError.missing = error { return "로그인을 읽지 못했어요. 해당 CLI에서 로그인 상태를 확인해 주세요." }
         if let p = error as? ProviderError {
             switch p {
             case .needsAuthorization: return "Grok Bot의 키체인 연결이 필요해요. ‘Grok Bot 연결 허용’을 눌러 주세요."
             case .unauthorized, .sessionExpired: return source == "grok" ? "Grok Bot 로그인이 만료됐어요. 앱을 열어 로그인한 뒤 다시 확인해 주세요." : "로그인 유효 기간을 확인해 주세요. 해당 CLI를 실행한 뒤 다시 새로고침하면 됩니다."
             case .rateLimited: return "조회가 잠시 제한됐어요. 다음 새로고침에서 다시 확인합니다."
+            case .rateLimitedAfter(let seconds): return RateLimitStore.message(until:Date().addingTimeInterval(seconds))
             case .network: return "네트워크에 연결하지 못했어요. 연결이 돌아오면 다시 확인합니다."
             case .http(let code): return "서버 응답 \(code) · 잠시 뒤 다시 확인합니다."
             default: break

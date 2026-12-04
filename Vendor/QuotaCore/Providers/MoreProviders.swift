@@ -60,14 +60,19 @@ enum ToolRunner {
     }
 
     static func run(
-        _ path: String, _ arguments: [String], timeout: TimeInterval = 20, in directory: URL? = nil) -> (status: Int32, output: Data)?
+        _ path: String, _ arguments: [String], timeout: TimeInterval = 20, in directory: URL? = nil,
+        environment extraEnvironment: [String: String] = [:]
+    ) -> (status: Int32, output: Data)?
     {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
         process.currentDirectoryURL = directory
         var environment = ProcessInfo.processInfo.environment
-        environment["PATH"] = (searchPaths + [environment["PATH"] ?? ""]).joined(separator: ":")
+        let inheritedPath = environment["PATH"] ?? ""
+        for (key, value) in extraEnvironment { environment[key] = value }
+        let prepended = extraEnvironment["PATH"].map { [$0] } ?? []
+        environment["PATH"] = (prepended + searchPaths + [inheritedPath]).joined(separator: ":")
         environment["NO_COLOR"] = "1"
         process.environment = environment
         let stdout = Pipe()

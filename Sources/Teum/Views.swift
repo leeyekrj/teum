@@ -164,7 +164,7 @@ struct QuotaPanel: View {
         HStack(spacing:4) {
             if navigation.page == 1 {HistoryRefreshButton(history:store.tokenHistory,streams:store.prefs.streams,size:toolbarSize)}
             else if store.refreshing {ProgressView().controlSize(.small).scaleEffect(0.7).frame(width:toolbarSize)}
-            else {GlyphButton(symbol:"arrow.clockwise",help:"모든 계정 새로고침",size:toolbarSize){Task{await store.refresh()}}}
+            else {GlyphButton(symbol:"arrow.clockwise",help:"모든 계정 새로고침",size:toolbarSize){Task{await store.refresh(manual:true)}}}
             GlyphButton(symbol:held ? "pin.fill" : "pin",help:held ? "패널 고정 해제" : "패널 고정",active:held,size:toolbarSize){withAnimation(Motion.feedback){held.toggle();toggleHold()}}
             GlyphButton(symbol:"gearshape",help:"설정 열기",size:toolbarSize,action:settings)
             GlyphButton(symbol:"xmark",help:"패널 닫기",size:toolbarSize,action:close)
@@ -428,7 +428,7 @@ struct QuotaSummaryPage:View {
                 if let error = reading.error {
                     Label(error,systemImage:"exclamationmark.circle").font(.system(size:12)).foregroundStyle(Ink.amber).fixedSize(horizontal:false,vertical:true)
                 }
-                if stream.source == "agy" { Text("AGY 두 줄은 같은 계정의 서로 다른 모델 한도입니다.").font(.system(size:11)).foregroundStyle(Ink.secondary) }
+                if stream.source == "agy", stream.profile.isEmpty { Text("AGY 두 줄은 같은 계정의 서로 다른 모델 한도입니다.").font(.system(size:11)).foregroundStyle(Ink.secondary) }
                 ForEach(reading.windows) { window in
                     VStack(alignment:.leading,spacing:8) {
                         HStack {
@@ -466,7 +466,10 @@ struct QuotaSummaryPage:View {
                     Button("클로드 연결 허용") { Task { _ = await LocalCredentials.authorizeClaudeAccessAsync(); await store.refresh() } }.buttonStyle(TeumActionStyle())
                 }
                 if stream.source == "grok" && reading.snapshot == nil && !GrokDashboard.connected(directory:store.directory) {Button("Grok Bot 연결 허용") {Task{_ = await GrokBot.authorizeAsync();await store.refresh()}}.buttonStyle(TeumActionStyle())}
-                Button("이 계정 설정 열기") {accountSettings(stream.id)}.buttonStyle(TeumActionStyle())
+                HStack(spacing:8) {
+                    Button("이 계정만 새로고침") { Task { await store.refresh(only:[stream.id],manual:true) } }.buttonStyle(TeumActionStyle()).disabled(store.refreshing)
+                    Button("이 계정 설정 열기") {accountSettings(stream.id)}.buttonStyle(TeumActionStyle())
+                }
             }.padding(.horizontal,40).padding(.vertical,10)
             }.frame(maxHeight:.infinity)
         }

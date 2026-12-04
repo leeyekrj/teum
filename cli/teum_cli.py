@@ -22,9 +22,9 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path(os.environ.get('TEUM_DATA_DIR', str(Path.home()/'Library/Application Support/Teum'))).expanduser()
-NAMES = {'claude':'클로드','codex':'코덱스','agy-claude':'AGY 클로드','agy-general':'AGY 일반','kiro':'키로','grok':'그록'}
-HOSTS = ['claude','codex','agy','kiro']
-DEFAULT_POLICY = {'schema_version':1,'conserve_below':20.0,'critical_below':5.0,'stop_at':0.0,'max_age_seconds':600,'poll_seconds':60,'auto_switch':True,'streams':{},'models':{'claude':{'conserve':'sonnet','critical':'haiku'},'codex':{'conserve':'gpt-6-luna','critical':'gpt-6-luna'},'agy-general':{'conserve':'gemini-3.8-flash-medium','critical':'gemini-3.8-flash-low'},'agy-claude':{'conserve':'claude-sonnet-5-5-medium','critical':'claude-sonnet-5-5-low'},'kiro':{'conserve':'claude-sonnet-5.5','critical':'claude-sonnet-5.5'}}}
+NAMES = {'claude':'클로드','claude-team':'클로드 팀','codex':'코덱스','agy-claude':'AGY 클로드','agy-general':'AGY 일반','kiro':'키로','grok':'그록'}
+HOSTS = ['claude','codex','agy','kiro','grok']
+DEFAULT_POLICY = {'schema_version':1,'conserve_below':20.0,'critical_below':5.0,'stop_at':0.0,'max_age_seconds':600,'poll_seconds':60,'auto_switch':True,'conserve_enabled':True,'streams':{},'models':{'claude':{'conserve':'sonnet','critical':'haiku'},'codex':{'conserve':'gpt-6-luna','critical':'gpt-6-luna'},'agy-general':{'conserve':'gemini-3.8-flash-medium','critical':'gemini-3.8-flash-low'},'agy-claude':{'conserve':'claude-sonnet-5-5-medium','critical':'claude-sonnet-5-5-low'},'kiro':{'conserve':'claude-sonnet-5.5','critical':'claude-sonnet-5.5'}}}
 
 def read_json(path, default=None):
     try:
@@ -43,7 +43,7 @@ def atomic_json(path, data):
 
 def stream_names(active=False):
     settings = read_json(DATA/'settings.json',{})
-    configured = {x['id']:x.get('name',x['id']) for x in settings.get('streams',[]) if isinstance(x,dict) and isinstance(x.get('id'),str) and (x['id'] in NAMES or x.get('source')=='codex')}
+    configured = {x['id']:x.get('name',x['id']) for x in settings.get('streams',[]) if isinstance(x,dict) and isinstance(x.get('id'),str) and (x['id'] in NAMES or x.get('source') in ['codex','agy','claude'])}
     native = read_json(DATA/'cli-readings.json',{}).get('streamNames',{})
     if not isinstance(native,dict): native = {}
     if active and configured and 'notchStyle' in settings: return configured
@@ -65,6 +65,7 @@ def validate_policy(p):
     if not 30 <= p.get('max_age_seconds',0) <= 3600 or not 15 <= p.get('poll_seconds',0) <= 3600:
         raise ValueError('유효 시간은 30~3600초, 확인 간격은 15~3600초여야 합니다.')
     if not isinstance(p.get('streams'),dict) or not isinstance(p.get('models'),dict) or not isinstance(p.get('auto_switch'),bool): raise ValueError('정책 형식을 확인해 주세요.')
+    if not isinstance(p.get('conserve_enabled', True), bool): raise ValueError('절약·긴축 모드 설정은 true 또는 false여야 합니다.')
     for key,value in p.get('streams',{}).items():
         if key not in stream_names() or not isinstance(value,dict): raise ValueError('알 수 없는 스트림 정책입니다.')
         effective = dict(p);effective.update(value);effective['streams'] = {};validate_policy(effective)
@@ -83,7 +84,12 @@ def refresh(force=False):
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError: return {'in_progress':True}
         previous = read_json(DATA/'cli-readings.json',{})
-        if not force and time.time()-previous.get('attemptedAt',0) < 60: return {'reused':True}
+        if not force:
+            now = time.time()
+            gui = read_json(DATA/'readings.json',{})
+            gui_latest = max((v.get('fetchedAt',0) for v in gui.values() if isinstance(v,dict) and number(v.get('fetchedAt'))),default=0)
+            cli_attempt = previous.get('attemptedAt',0) if number(previous.get('attemptedAt')) else 0
+            if now-max(cli_attempt,gui_latest) < 60: return {'reused':True}
         result = subprocess.run([str(native_binary()),'--collect-json'],capture_output=True,text=True,timeout=125)
         if result.returncode: raise RuntimeError('Teum 수집기가 정상 종료되지 않았습니다. 기존 값은 유지합니다.')
         try: collected = json.loads(result.stdout)
@@ -91,7 +97,7 @@ def refresh(force=False):
         if collected.get('schemaVersion') != 1 or not isinstance(collected.get('snapshots'),dict): raise RuntimeError('지원하지 않는 수집기 응답입니다.')
         snapshots = previous.get('snapshots',{})
         for key,value in collected['snapshots'].items():
-            if isinstance(value,dict) and (key in stream_names() or (isinstance(key,str) and key.startswith("codex-"))): snapshots[key] = value
+            if isinstance(value,dict) and (key in stream_names() or (isinstance(key,str) and (key.startswith("codex-") or key.startswith("agy-") or key.startswith("claude-")))): snapshots[key] = value
         collected['snapshots'] = snapshots
         atomic_json(DATA/'cli-readings.json',collected)
         return {'updated':len(collected['snapshots']),'errors':collected.get('errors',{})}
@@ -124,6 +130,7 @@ def status(now=None):
 
 def default_model(host,codex_home=None):
     home = Path.home()
+    if host == 'grok': return 'grok-4.7'
     if host == 'claude': return read_json(home/'.claude/settings.json',{}).get('model','opus')
     if host == 'agy': return read_json(home/'.gemini/antigravity-cli/settings.json',{}).get('model','gemini-4-argon-medium')
     if host == 'kiro': return read_json(home/'.kiro/settings/cli.json',{}).get('chat.defaultModel','auto')
@@ -154,11 +161,27 @@ def resolve_stream(host, model=None, profile=None, explicit=None):
         if not profile or profile in ['.','..'] or any(x in profile for x in ['/',chr(92),chr(0)]): raise ValueError('올바른 Codex 프로필 이름을 지정해 주세요.')
         return 'codex' if profile == 'default' else 'codex-'+profile
     if host == 'agy':
+        profile = profile or os.environ.get('TEUM_PROFILE')
+        if not profile:
+            home_name = Path.home().name
+            if home_name.startswith('.agy-'): profile = home_name[5:]
+        if profile and profile != 'default':
+            if profile in ['.','..'] or any(x in profile for x in ['/',chr(92),chr(0)]): raise ValueError('올바른 AGY 프로필 이름을 지정해 주세요.')
+            return 'agy-'+profile
         m = (model or os.environ.get('TEUM_MODEL') or default_model(host) or '').lower()
         if any(s in m for s in ['claude','opus','sonnet','fable','gpt']): return 'agy-claude'
         if any(s in m for s in ['gemini','argon','flash']): return 'agy-general'
         raise ValueError('AGY의 모델 그룹을 판단하지 못했습니다. --model 또는 --stream을 지정해 주세요.')
-    if host in ['claude','kiro','grok']: return host
+    if host == 'claude':
+        # CLAUDE_CONFIG_DIR=~/.claude-team (claude-team) is the team seat on the same email.
+        profile = profile or os.environ.get('TEUM_PROFILE')
+        if not profile:
+            folder = os.environ.get('CLAUDE_CONFIG_DIR')
+            name = Path(folder).expanduser().name if folder else '.claude'
+            profile = 'default' if name == '.claude' else name[8:] if name.startswith('.claude-') else None
+        if not profile or profile in ['.','..'] or any(x in profile for x in ['/',chr(92),chr(0)]): raise ValueError('올바른 Claude 프로필 이름을 지정해 주세요.')
+        return 'claude' if profile == 'default' else 'claude-'+profile
+    if host in ['kiro','grok']: return host
     raise ValueError('지원하지 않는 호스트입니다.')
 
 def model_family(model):
@@ -175,6 +198,7 @@ def assess(report,stream_id,model=None):
     stream = next((s for s in report['streams'] if s['id'] == stream_id),None)
     if not stream: raise ValueError('스트림을 찾지 못했습니다.')
     p = dict(report['policy']);p.update(p.get('streams',{}).get(stream_id,{}))
+    conserve_enabled = report['policy'].get('conserve_enabled', True) and p.get('conserve_enabled', True)
     family = model_family(model)
     windows = [w for w in stream['windows'] if not w['extra'] and (not w['scope'] or stream_id.startswith('agy-') or stream_id=='grok' or (family and family in w['scope'].lower()))]
     known = [w for w in windows if w['remaining_percent'] is not None]
@@ -183,24 +207,25 @@ def assess(report,stream_id,model=None):
     limiting = min(known,key=lambda w:w['remaining_percent']) if known else None
     if not reliable: stage = 'unknown'
     elif minimum <= p['stop_at']: stage = 'pause'
-    elif minimum <= p['critical_below']: stage = 'critical'
-    elif minimum <= p['conserve_below']: stage = 'conserve'
+    elif conserve_enabled and minimum <= p['critical_below']: stage = 'critical'
+    elif conserve_enabled and minimum <= p['conserve_below']: stage = 'conserve'
     else: stage = 'normal'
-    group = 'codex' if stream_id.startswith('codex') else stream_id
+    group = 'codex' if stream_id.startswith('codex') else ('agy-general' if stream_id.startswith('agy-') and stream_id not in ['agy-claude','agy-general'] else stream_id)
     choice = p['models'].get(group,{}).get(stage)
     if model and choice and model_weight(model) < model_weight(choice): choice = model
     if stage in ['pause','unknown','normal']: choice = None
     delay = 8 if stage == 'critical' else 2 if stage == 'conserve' else 0
     scope = limiting.get('scope') if limiting else None
     reset = limiting.get('reset_at') if limiting else None
-    message = {'unknown':'값이 없거나 오래됐습니다. 확인 전 자동 제어를 결정하지 마세요.','pause':'현재 한도가 소진됐습니다. 새 작업을 멈추고 진행 상태를 남기세요.','critical':'남은 한도가 적습니다. 새 병렬 작업을 줄이고 마무리·인계를 우선하세요.','conserve':'절약 모드입니다. 가벼운 모델과 순차 실행을 사용하고 불필요한 반복을 줄이세요.','normal':'일반 모드입니다.'}[stage]
-    return {'schema_version':1,'stream':stream_id,'model':model,'stage':stage,'fresh':reliable,'remaining_percent':minimum,'limiting_window':limiting['id'] if limiting else None,'limiting_scope':scope,'reset_at':reset,'recommended_model':choice,'auto_switch':bool(p['auto_switch']),'max_parallel':1 if stage != 'normal' else 2,'launch_delay_seconds':delay,'poll_seconds':p['poll_seconds'],'advice':message,'enforcement':{'native_session':'hook_guidance','teum_cli_run':'launch_gate_and_owned_process_monitor'},'warning_exclusions_affect_budget':False}
+    message = {'unknown':'값이 없거나 오래됐습니다. 확인 전 자동 제어를 결정하지 마세요.','pause':'현재 한도가 소진됐습니다. 새 작업을 멈추고 진행 상태를 남기세요.','critical':'남은 한도가 적습니다. 가벼운 모델과 마무리·인계를 권장합니다.','conserve':'절약 모드입니다. 가벼운 모델을 검토하고 불필요한 반복을 줄이세요.','normal':'일반 모드입니다.'}[stage]
+    return {'schema_version':1,'stream':stream_id,'model':model,'stage':stage,'fresh':reliable,'remaining_percent':minimum,'limiting_window':limiting['id'] if limiting else None,'limiting_scope':scope,'reset_at':reset,'recommended_model':choice,'auto_switch':bool(p['auto_switch']),'conserve_enabled':bool(conserve_enabled),'max_parallel':None,'launch_delay_seconds':delay,'poll_seconds':p['poll_seconds'],'advice':message,'enforcement':{'native_session':'hook_guidance','teum_cli_run':'launch_gate_and_owned_process_monitor'},'warning_exclusions_affect_budget':False}
 
 def summary(b):
     left = '미확인' if b['remaining_percent'] is None else ('%.1f%%'%b['remaining_percent'])
     msg = 'Teum [%s] %s · 잔여 %s · %s'%(b['stream'],b['stage'],left,b['advice'])
     if b['recommended_model']: msg += ' 모델 후보: '+b['recommended_model']+'.'
-    if b['stage'] != 'normal': msg += ' 동시 실행 최대 %d, 새 실행 간격 %d초.'%(b['max_parallel'],b['launch_delay_seconds'])
+    msg += ' 동시 실행 제한 없음.'
+    if b['launch_delay_seconds']: msg += ' 새 실행 간격 %d초.'%b['launch_delay_seconds']
     if b['reset_at']: msg += ' 리셋 '+dt.datetime.fromtimestamp(b['reset_at']).astimezone().isoformat(timespec='minutes')+'.'
     return msg
 
@@ -307,6 +332,10 @@ def hook(args):
     return 0
 
 def binary(host):
+    if host == 'grok':
+        file = Path.home()/'.grok/bin/grok'
+        if file.is_file() and os.access(file,os.X_OK): return str(file)
+        raise RuntimeError('grok 실행 파일을 찾지 못했습니다.')
     name = {'claude':'claude','agy':'agy','kiro':'kiro-cli','codex':'codex'}[host]
     found = shutil.which(name)
     if found: return found
@@ -328,6 +357,11 @@ def build_command(host,prompt,model,stage,extra):
         if model: cmd += ['--model',model]
         if effort: cmd += ['--effort',effort]
         cmd += extra+[prompt]
+    elif host == 'grok':
+        cmd += ['-p',prompt,'--always-approve']
+        if model: cmd += ['--model',model]
+        if effort and not any(x in ['--effort','--reasoning-effort'] or x.startswith(('--effort=','--reasoning-effort=')) for x in extra): cmd += ['--effort',effort]
+        cmd += extra
     else:
         cmd += ['-p',prompt]
         if model: cmd += ['--model',model]
@@ -347,54 +381,50 @@ def run(args):
     plan = {'budget':b,'selected_model':selected,'command':cmd,'will_run':b['stage'] not in ['pause','unknown'],'changes_global_model':False}
     if args.dry_run: print(json.dumps(plan,ensure_ascii=False,indent=2));return 0
     if not plan['will_run']: print(summary(b),file=sys.stderr);return 75 if b['stage']=='pause' else 78
-    locks = DATA/'run-slots';locks.mkdir(parents=True,exist_ok=True,mode=0o700)
-    end = time.monotonic()+args.queue_timeout;slot = None
-    while slot is None:
-        b = assess(status(),stream,model)
-        if b['stage'] in ['pause','unknown']: print(summary(b),file=sys.stderr);return 75 if b['stage']=='pause' else 78
-        for i in range(b['max_parallel']):
-            candidate = (locks/(stream+'-'+str(i)+'.lock')).open('a+')
-            try: fcntl.flock(candidate,fcntl.LOCK_EX|fcntl.LOCK_NB);slot = candidate;break
-            except BlockingIOError: candidate.close()
-        if slot is None:
-            if time.monotonic()>=end: print('Teum: 동시 실행 대기 시간이 끝났습니다.',file=sys.stderr);return 75
-            time.sleep(min(1,max(0,end-time.monotonic())))
-    with slot:
-        if b['launch_delay_seconds']: time.sleep(b['launch_delay_seconds'])
-        # Re-evaluate after waiting, so a queued job cannot spend newly exhausted quota.
-        b = assess(status(),stream,model)
-        if b['stage'] in ['pause','unknown']: print(summary(b),file=sys.stderr);return 75 if b['stage']=='pause' else 78
-        selected = b['recommended_model'] if b['auto_switch'] and b['recommended_model'] else model
-        cmd = build_command(args.host,args.prompt,selected,b['stage'],args.extra)
-        env = dict(os.environ,TEUM_HOST=args.host,TEUM_MODEL=selected or '',TEUM_STREAM=stream)
-        if args.host == 'codex': env['CODEX_HOME'] = str(Path.home()/('.codex' if stream=='codex' else '.codex-'+stream.split('-',1)[1]))
-        print(summary(b)+' 실행 모델: '+str(selected),file=sys.stderr)
-        proc = subprocess.Popen(cmd,env=env,start_new_session=True)
-        last_check = time.monotonic();interrupted = False
-        try:
-            while proc.poll() is None:
-                time.sleep(0.25)
-                if time.monotonic()-last_check >= b['poll_seconds']:
-                    current = assess(status(),stream,selected);last_check = time.monotonic()
-                    if current['stage']=='pause' and not interrupted:
-                        print('Teum: 새로 확인된 한도가 소진되어 이 CLI가 시작한 작업에 중단 신호를 보냅니다.',file=sys.stderr)
-                        os.killpg(proc.pid,signal.SIGINT);interrupted = True
-            return 75 if interrupted else proc.returncode
-        except KeyboardInterrupt:
-            with contextlib.suppress(ProcessLookupError): os.killpg(proc.pid,signal.SIGINT)
-            with contextlib.suppress(subprocess.TimeoutExpired): proc.wait(timeout=10)
-            return 130
+    # Concurrency is unrestricted for every stream and stage.
+    if b['launch_delay_seconds']: time.sleep(b['launch_delay_seconds'])
+    # Re-evaluate after any launch delay before spending quota.
+    b = assess(status(),stream,model)
+    if b['stage'] in ['pause','unknown']: print(summary(b),file=sys.stderr);return 75 if b['stage']=='pause' else 78
+    selected = b['recommended_model'] if b['auto_switch'] and b['recommended_model'] else model
+    cmd = build_command(args.host,args.prompt,selected,b['stage'],args.extra)
+    env = dict(os.environ,TEUM_HOST=args.host,TEUM_MODEL=selected or '',TEUM_STREAM=stream)
+    if args.host == 'codex': env['CODEX_HOME'] = str(Path.home()/('.codex' if stream=='codex' else '.codex-'+stream.split('-',1)[1]))
+    if args.host == 'claude':
+        if stream == 'claude': env.pop('CLAUDE_CONFIG_DIR',None)
+        else: env['CLAUDE_CONFIG_DIR'] = str(Path.home()/('.claude-'+stream.split('-',1)[1]))
+    if args.host == 'agy':
+        no_open = Path.home()/'.local/libexec/agy-no-open'
+        if no_open.is_dir(): env['PATH'] = str(no_open)+':'+env.get('PATH','')
+        if stream.startswith('agy-') and stream not in ['agy-claude','agy-general']:
+            env['HOME'] = str(Path.home()/('.agy-'+stream.split('-',1)[1]))
+    print(summary(b)+' 실행 모델: '+str(selected),file=sys.stderr)
+    proc = subprocess.Popen(cmd,env=env,start_new_session=True)
+    last_check = time.monotonic();interrupted = False
+    try:
+        while proc.poll() is None:
+            time.sleep(0.25)
+            if time.monotonic()-last_check >= b['poll_seconds']:
+                current = assess(status(),stream,selected);last_check = time.monotonic()
+                if current['stage']=='pause' and not interrupted:
+                    print('Teum: 새로 확인된 한도가 소진되어 이 CLI가 시작한 작업에 중단 신호를 보냅니다.',file=sys.stderr)
+                    os.killpg(proc.pid,signal.SIGINT);interrupted = True
+        return 75 if interrupted else proc.returncode
+    except KeyboardInterrupt:
+        with contextlib.suppress(ProcessLookupError): os.killpg(proc.pid,signal.SIGINT)
+        with contextlib.suppress(subprocess.TimeoutExpired): proc.wait(timeout=10)
+        return 130
 
 def parser():
     p = argparse.ArgumentParser(prog='teum-cli',description='Teum의 실제 한도 조회, AI 예산 판단, 환경별 훅과 모델 조절 실행')
     p.add_argument('--version',action='version',version='teum-cli 1.0')
     commands = p.add_subparsers(dest='command',required=True)
     def target(sub):
-        sub.add_argument('--host',choices=HOSTS+['grok','auto'],default='auto');sub.add_argument('--profile');sub.add_argument('--stream',choices=list(stream_names()));sub.add_argument('--model')
+        sub.add_argument('--host',choices=HOSTS+['auto'],default='auto');sub.add_argument('--profile');sub.add_argument('--stream',choices=list(stream_names()));sub.add_argument('--model')
     s = commands.add_parser('status',help='연결된 계정 사용량 조회');s.add_argument('--json',action='store_true');s.add_argument('--refresh',action='store_true')
     for name in ['budget','gate']:
         s = commands.add_parser(name,help='해당 세션에만 적용할 잔여량·동작 권고');target(s);s.add_argument('--json',action='store_true');s.add_argument('--refresh',action='store_true')
-    commands.add_parser('refresh',help='추론 없이 실제 사용량 새로 읽기')
+    s = commands.add_parser('refresh',help='추론 없이 실제 사용량 새로 읽기');s.add_argument('--force',action='store_true')
     s = commands.add_parser('plan',help='Teum의 실제 주간 한도로 계산한 계정별 배분 계획');s.add_argument('--json',action='store_true')
     s = commands.add_parser('watch',help='현재 세션과 합의한 일회성 잔여량 알림')
     s.add_argument('action',choices=['add','list','check','cancel']);target(s)
@@ -405,7 +435,7 @@ def parser():
     commands.add_parser('doctor',help='설치·데이터·연결 상태')
     s = commands.add_parser('hook',help='호스트별 캐시 기반 문맥 주입');s.add_argument('--host',required=True,choices=HOSTS);s.add_argument('--event',required=True);s.add_argument('--profile')
     s = commands.add_parser('run',help='예산에 맞춘 단발 AI 작업 실행');target(s);s.set_defaults(host=None);s.add_argument('--prompt',required=True);s.add_argument('--dry-run',action='store_true');s.add_argument('--refresh',action='store_true');s.add_argument('--no-refresh',action='store_true');s.add_argument('--queue-timeout',type=float,default=300);s.add_argument('extra',nargs=argparse.REMAINDER)
-    s = commands.add_parser('policy',help='자동 조절 기준');s.add_argument('action',choices=['show','set'],nargs='?',default='show');s.add_argument('--stream',choices=list(stream_names()));s.add_argument('--conserve',type=float);s.add_argument('--critical',type=float);s.add_argument('--stop-at',type=float);s.add_argument('--auto-switch',choices=['on','off'])
+    s = commands.add_parser('policy',help='자동 조절 기준');s.add_argument('action',choices=['show','set'],nargs='?',default='show');s.add_argument('--stream',choices=list(stream_names()));s.add_argument('--conserve',type=float);s.add_argument('--critical',type=float);s.add_argument('--stop-at',type=float);s.add_argument('--auto-switch',choices=['on','off']);s.add_argument('--conserve-mode',choices=['on','off'],help='절약·긴축 모드 켜기/끄기 (기준값 보존)')
     return p
 
 def token_text(n):
@@ -434,21 +464,26 @@ def main(argv=None):
                 else: print('계정별 %p 기준의 권고입니다. 1%p 크기는 참고로만 보여 주며 자동 전환은 하지 않습니다.')
             return 0
         if args.command == 'hook': return hook(args)
-        if args.command == 'refresh': print(json.dumps(refresh(force=True),ensure_ascii=False,indent=2));return 0
+        if args.command == 'refresh': print(json.dumps(refresh(force=bool(getattr(args,'force',False))),ensure_ascii=False,indent=2));return 0
         if args.command == 'policy':
             p = policy()
             if args.action == 'set':
-                target = p.setdefault('streams',{}).setdefault(args.stream,{}) if args.stream else p
-                for key,field in [('conserve_below','conserve'),('critical_below','critical'),('stop_at','stop_at')]:
-                    value = getattr(args,field)
-                    if value is not None: target[key] = value
-                if args.auto_switch is not None: target['auto_switch'] = args.auto_switch=='on'
-                validate_policy(p);atomic_json(DATA/'policy.json',p)
+                DATA.mkdir(parents=True,exist_ok=True,mode=0o700)
+                with (DATA/'policy.lock').open('a+') as lock:
+                    fcntl.flock(lock,fcntl.LOCK_EX)
+                    p = policy()
+                    target = p.setdefault('streams',{}).setdefault(args.stream,{}) if args.stream else p
+                    for key,field in [('conserve_below','conserve'),('critical_below','critical'),('stop_at','stop_at')]:
+                        value = getattr(args,field)
+                        if value is not None: target[key] = value
+                    if args.auto_switch is not None: target['auto_switch'] = args.auto_switch=='on'
+                    if args.conserve_mode is not None: target['conserve_enabled'] = args.conserve_mode=='on'
+                    validate_policy(p);atomic_json(DATA/'policy.json',p)
             print(json.dumps(p,ensure_ascii=False,indent=2));return 0
         if args.command == 'doctor':
             print(json.dumps({'schema_version':1,'data_directory':str(DATA),'collector':str(native_binary()),'streams':[{k:s[k] for k in ['id','fresh','age_seconds','error']} for s in status()['streams']],'integration_manifest':read_json(DATA/'integration.json',{})},ensure_ascii=False,indent=2));return 0
         if args.command == 'run':
-            if args.host not in HOSTS: raise ValueError('run은 claude|codex|agy|kiro를 지원합니다. Grok은 현재 사용량 조회와 gate만 지원합니다.')
+            if args.host not in HOSTS: raise ValueError('run은 claude|codex|agy|kiro|grok을 지원합니다.')
             if args.extra[:1]==['--']: args.extra = args.extra[1:]
             if any(x in ['--model','-m','--settings'] or x.startswith('--model=') for x in args.extra): raise ValueError('모델은 teum-cli run의 --model로 지정해 주세요.')
             return run(args)

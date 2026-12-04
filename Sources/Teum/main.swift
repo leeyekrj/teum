@@ -48,7 +48,7 @@ final class StatusHover: NSObject {
         if args.contains("--page-render-test"),let i = args.firstIndex(of:"--live-data"),i+1<args.count {
             return QuotaStore(directory:URL(fileURLWithPath:args[i+1]),bootstrapLegacy:false)
         }
-        return args.contains("--menu-bar-test") || args.contains("--hover-input-test") || args.contains("--history-chart-capture") || args.contains("--page-render-test") || args.contains("--meter-motion-test") || args.contains("--capture-policies") || args.contains("--render-readme") || args.contains("--ui-smoke") || args.contains("--island-motion-test") || args.contains("--notice-motion-test") ? QuotaStore.fixture() : QuotaStore()
+        return args.contains("--execution-policy-test") || args.contains("--menu-bar-test") || args.contains("--hover-input-test") || args.contains("--history-chart-capture") || args.contains("--page-render-test") || args.contains("--meter-motion-test") || args.contains("--capture-policies") || args.contains("--render-readme") || args.contains("--ui-smoke") || args.contains("--island-motion-test") || args.contains("--notice-motion-test") ? QuotaStore.fixture() : QuotaStore()
     }()
     private var status: NSStatusItem!
     private let statusHover = StatusHover()
@@ -106,6 +106,9 @@ final class StatusHover: NSObject {
                 if let data = try? JSONSerialization.data(withJSONObject:result,options:[.prettyPrinted,.sortedKeys]) {print(String(decoding:data,as:UTF8.self))}
                 fflush(stdout);NSApp.terminate(nil)
             };return
+        }
+        if let i = CommandLine.arguments.firstIndex(of:"--execution-policy-test"),i+1<CommandLine.arguments.count {
+            let ok = AIExecutionPolicyChecks.run(at:CommandLine.arguments[i+1]);fflush(stdout);exit(ok ? 0 : 1)
         }
         if let i = CommandLine.arguments.firstIndex(of:"--menu-bar-test"),i+1<CommandLine.arguments.count {runMenuBarTest(at:CommandLine.arguments[i+1]);return}
         if let i = CommandLine.arguments.firstIndex(of:"--hover-input-test"),i+1<CommandLine.arguments.count {runHoverInputTest(at:CommandLine.arguments[i+1]);return}
@@ -206,6 +209,8 @@ final class StatusHover: NSObject {
         }
         NotificationCenter.default.addObserver(self,selector:#selector(screenChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(woke),name:NSWorkspace.didWakeNotification,object:nil)
+        DistributedNotificationCenter.default().addObserver(self,selector:#selector(externalReadingsDidUpdate),name:Notification.Name("io.paul.teum.readingsDidUpdate"),object:nil)
+        store.startWatchingExternalReadings()
         updateStrip();store.schedule()
         Task {await store.refresh()}
     }
@@ -244,7 +249,8 @@ final class StatusHover: NSObject {
         }
         else {openWork?.cancel();held = true;showPanel(notch:false)}
     }
-    @objc private func refreshNow() {Task{await store.refresh()}}
+    @objc private func externalReadingsDidUpdate() { _ = store.mergeExternalReadings() }
+    @objc private func refreshNow() {Task{await store.refresh(manual:true)}}
     @objc private func quit() {NSApp.terminate(nil)}
     private var pointer:NSPoint {fixturePointer ?? NSEvent.mouseLocation}
     private func surfaceContains(_ point:NSPoint,in window:FloatingPanel?)->Bool {
@@ -331,6 +337,7 @@ final class StatusHover: NSObject {
         return NSRect(x:screen.frame.midX-width/2+(wings.right-wings.left)/2,y:screen.frame.maxY-height,width:width,height:height)
     }
     private func showPanel(notch:Bool) {
+        _ = store.mergeExternalReadings()
         cancelHoverOpen()
         if !islandExpanded {store.panelPage = 0}
         closeWork?.cancel()
@@ -1007,6 +1014,16 @@ final class StatusHover: NSObject {
         render(SettingsView(store:store,initialTab:4),width:880,to:out.appendingPathComponent("settings-connections.png"))
         let grokStore = QuotaStore.fixture();grokStore.prefs.streams.removeAll{$0.source != "grok"}
         render(SettingsView(store:grokStore,initialTab:4),width:880,to:out.appendingPathComponent("settings-grok-connections.png"))
+        let team = QuotaStore.fixture();team.prefs.showPlan = true;team.prefs.showOrigin = true
+        team.prefs.streams = CodexProfiles.merged(team.prefs.streams,adding:[Stream(id:"claude-team",name:"클로드 팀",source:"claude",profile:"team")])
+        team.readings["claude-team"] = Reading(snapshot:UsageSnapshot(planName:"Team",account:"demo@example.com",windows:[
+            UsageWindow(title:"5-hour window",usedPercent:12,resetsAt:Date().addingTimeInterval(3600*1.6),windowSeconds:18000),
+            UsageWindow(title:"Weekly window",usedPercent:31,resetsAt:Date().addingTimeInterval(86400*3.2),windowSeconds:604800)]))
+        render(QuotaPanel(store:team,held:true,toggleHold:{},settings:{},close:{},demo:true),width:604,to:out.appendingPathComponent("panel-claude-team.png"))
+        render(QuotaPanel(store:team,held:true,toggleHold:{},settings:{},close:{},demo:true,initialSelection:"claude-team"),width:604,to:out.appendingPathComponent("detail-claude-team.png"))
+        render(SettingsView(store:team,initialTab:4),width:880,to:out.appendingPathComponent("settings-connections-claude-team.png"))
+        let teamGap = NotchLayout.cameraGap(team.prefs,detected:0),teamWings = NotchLayout.wings(team.prefs,count:team.pinned.count)
+        render(NotchStrip(store:team,notchWidth:teamGap,height:32),width:teamGap+teamWings.left+teamWings.right,to:out.appendingPathComponent("notch-claude-team.png"))
         store.prefs.showAllWindows = true
         render(QuotaPanel(store:store,held:true,toggleHold:{},settings:{},close:{},demo:true),width:604,to:out.appendingPathComponent("panel-all-windows.png"))
         let expiredStore = QuotaStore.fixture()
@@ -1213,6 +1230,29 @@ final class StatusHover: NSObject {
         let foundProfiles = CodexProfiles.discover(home:profileHome)
         check(foundProfiles.count == 2 && foundProfiles.contains(where:{$0.id == "codex-work"}),"여러 프로필 감지와 심볼릭 링크 중복 제거")
         check(CodexProfiles.initial(home:profileHome).streams.filter{$0.source == "codex"}.count == 2,"새 사용자의 감지된 프로필만 초기 표시")
+        try! FileManager.default.createDirectory(at:profileHome.appendingPathComponent(".agy-work/.gemini/antigravity-cli"),withIntermediateDirectories:true)
+        try! Data("{\"id_token_email\":\"work@example.com\"}".utf8).write(to:profileHome.appendingPathComponent(".agy-work/.gemini/antigravity-cli/antigravity-oauth-token"))
+        let agyProfiles = CodexProfiles.discoverAGY(home:profileHome)
+        check(agyProfiles.count == 1 && agyProfiles[0].id == "agy-work" && agyProfiles[0].name == "AGY work" && agyProfiles[0].scope == "gemini","AGY 추가 프로필은 Gemini 전용 단일 행으로 감지")
+        check(ConnectionAction.loginCommand(agyProfiles[0])?.contains(".agy-work") == true,"AGY 추가 프로필 CLI 재연결 격리")
+        try! FileManager.default.createDirectory(at:profileHome.appendingPathComponent(".claude-team"),withIntermediateDirectories:true)
+        let claudeFolder = ((try? FileManager.default.contentsOfDirectory(at:profileHome,includingPropertiesForKeys:nil)) ?? []).first{$0.lastPathComponent == ".claude-team"}
+        check(CodexProfiles.discoverClaude(home:profileHome,services:[]).isEmpty,"로그인 전 클로드 설정 폴더는 행을 만들지 않음")
+        let claudeProfiles = CodexProfiles.discoverClaude(home:profileHome,services:claudeFolder.map{[CodexProfiles.claudeService($0)]} ?? [])
+        check(claudeProfiles.count == 1 && claudeProfiles.first?.id == "claude-team" && claudeProfiles.first?.name == "클로드 팀" && claudeProfiles.first?.source == "claude","팀 시트 클로드 프로필 감지")
+        check(CodexProfiles.claudeService(URL(fileURLWithPath:"/Users/test/.claude-work")) == "Claude Code-credentials-03abf0ee","CLAUDE_CONFIG_DIR 키체인 항목 이름 규칙")
+        check(claudeProfiles.first.flatMap{ConnectionAction.loginCommand($0)}?.contains("CLAUDE_CONFIG_DIR=") == true,"클로드 프로필 재로그인은 그 설정 폴더로")
+        check(CodexProfiles.merged(Stream.defaults,adding:claudeProfiles).firstIndex{$0.id == "claude-team"} == 1,"클로드 프로필은 클로드 행 바로 아래")
+        check(claudeProfiles.first.map{$0.tint != Stream.defaults[0].tint} == true,"팀 시트 막대는 개인 클로드와 다른 색")
+        if let claudeFolder {
+            try? Data(#"{"oauthAccount":{"organizationType":"claude_team","planDisplayName":null}}"#.utf8).write(to:claudeFolder.appendingPathComponent(".claude.json"))
+            check(CodexProfiles.claudePlanDisplayName(claudeFolder) == "Team","팀 시트 요금제 이름은 조직 종류로")
+        }
+        // Re-login may leave only the profile keychain; discovery must survive.
+        let keychainOnlyHome = profileHome.appendingPathComponent(".agy-keychain")
+        try! FileManager.default.createDirectory(at:keychainOnlyHome.appendingPathComponent("Library/Keychains"),withIntermediateDirectories:true)
+        try! Data().write(to:keychainOnlyHome.appendingPathComponent("Library/Keychains/agy.keychain-db"))
+        check(CodexProfiles.discoverAGY(home:profileHome).contains{$0.id == "agy-keychain"},"토큰 파일 없이 키체인만 있는 AGY 프로필 감지")
         var testCalendar = Calendar(identifier:.gregorian);testCalendar.timeZone = TimeZone(identifier:"Asia/Seoul")!;testCalendar.firstWeekday = 2
         let dateParts:([Int])->Date = {v in testCalendar.date(from:DateComponents(year:v[0],month:v[1],day:v[2],hour:v[3],minute:v[4]))!}
         let calendarNow = dateParts([2026,10,31,20,0])
@@ -1566,37 +1606,122 @@ final class StatusHover: NSObject {
         check(scopeCache.archive.days[UsageArchive.dayKey(scopeDate)]?["claudeCode"] == nil,"미검증 UsageScope 집계는 제외")
         let scopeMonth = String(UsageArchive.dayKey(scopeDate).prefix(7))
         check(TokenHistoryStore.report(scopeCache,period:.week,month:scopeMonth).total.allTokens == 1100,"월별 필터로 이전 내역 조회")
+        let rlDir = legacyDir.appendingPathComponent("rate-limit-test")
+        let rlNow = Date(timeIntervalSince1970: 1_800_000_000)
+        let fp1 = RateLimitStore.fingerprint("token-old")
+        let fp2 = RateLimitStore.fingerprint("token-new")
+        let rlEntry = RateLimitStore.record(for:"claude-team",directory:rlDir,retryAfter:1800,tokenFingerprint:fp1,now:rlNow)
+        check(abs(rlEntry.until.timeIntervalSince(rlNow) - 1800) < 1,"429 Retry-After 쿨다운 저장")
+        check(RateLimitStore.activeCooldown(for:"claude-team",directory:rlDir,tokenFingerprint:fp1,now:rlNow.addingTimeInterval(600)) != nil,"같은 토큰이면 429 쿨다운 유지")
+        check(RateLimitStore.activeCooldown(for:"claude-team",directory:rlDir,tokenFingerprint:fp2,now:rlNow.addingTimeInterval(600)) == nil,"새 토큰 교체 시 기존 만료 쿨다운 자동 해제")
+        check(HTTP.parseRetryAfter("1831",now:rlNow) == 1831,"Retry-After 숫자 초 파싱")
+        check(CLICollector.requestedStreams(from:["Teum","--collect-json","--stream","claude-team,claude"]) == ["claude-team","claude"],"CLICollector 단일/복수 --stream 파싱")
+        let dueStreams = [Stream(id:"claude-team",name:"클로드 팀",source:"claude",profile:"team"),Stream(id:"agy-general",name:"AGY 일반",source:"agy",scope:"gemini")]
+        let dueReadings:[String:Reading] = [
+            "claude-team":Reading(snapshot:UsageSnapshot(windows:[UsageWindow(title:"Weekly window",usedPercent:10,resetsAt:rlNow.addingTimeInterval(3600),windowSeconds:604800)],fetchedAt:rlNow.addingTimeInterval(-60))),
+            "agy-general":Reading(snapshot:UsageSnapshot(windows:[UsageWindow(title:"5-hour window · Gemini",usedPercent:20,resetsAt:rlNow.addingTimeInterval(-10),windowSeconds:18000)],fetchedAt:rlNow.addingTimeInterval(-60)))
+        ]
+        check(WindowLogic.dueResetStreamIDs(streams:dueStreams,readings:dueReadings,now:rlNow) == ["agy-general"],"리셋 재확인은 경계가 지난 계정만 대상")
+        let extDir = legacyDir.appendingPathComponent("external-sync-test")
+        try? FileManager.default.createDirectory(at:extDir,withIntermediateDirectories:true)
+        let extStore = QuotaStore(directory:extDir,ephemeral:false,bootstrapLegacy:false)
+        extStore.prefs.streams = [Stream(id:"claude-team",name:"클로드 팀",source:"claude",profile:"team")]
+        extStore.readings["claude-team"] = Reading(snapshot:UsageSnapshot(windows:[UsageWindow(title:"Weekly window",usedPercent:50,resetsAt:rlNow.addingTimeInterval(3600),windowSeconds:604800)],fetchedAt:rlNow.addingTimeInterval(-300)),error:"조회가 잠시 제한됐어요.")
+        let extPayload:[String:Any] = ["schemaVersion":1,"attemptedAt":rlNow.timeIntervalSince1970,"streamAttemptedAt":["claude-team":rlNow.timeIntervalSince1970],"snapshots":["claude-team":["fetchedAt":rlNow.timeIntervalSince1970,"windows":[["id":"Weekly window","title":"Weekly window","usedPercent":25,"resetsAt":rlNow.addingTimeInterval(3600).timeIntervalSince1970,"windowSeconds":604800,"isActive":true]]]],"errors":[:]]
+        try! JSONSerialization.data(withJSONObject:extPayload).write(to:extDir.appendingPathComponent("cli-readings.json"))
+        check(extStore.mergeExternalReadings(notify:false) && extStore.readings["claude-team"]?.error == nil && extStore.readings["claude-team"]?.windows.first?.usedPercent == 25,"cli-readings.json 갱신 시 라이브 스토어 즉시 반영 및 오류 해제")
         print(failures.isEmpty ? "PASS: \(count)개 핵심 동작 검사" : "FAIL: "+failures.joined(separator:", "))
         return failures.isEmpty
     }
 }
 
 @MainActor enum CLICollector {
-    struct Output:Encodable {var schemaVersion = 1;var attemptedAt:Double;var snapshots:[String:UsageSnapshot];var errors:[String:String];var streamNames:[String:String]}
+    struct Output:Encodable {var schemaVersion = 1;var attemptedAt:Double;var requestedStreams:[String]?;var snapshots:[String:UsageSnapshot];var errors:[String:String];var streamNames:[String:String]}
+    static func requestedStreams(from args: [String] = CommandLine.arguments) -> [String]? {
+        var ids: [String] = []
+        var i = 0
+        while i < args.count {
+            if args[i] == "--stream", i + 1 < args.count {
+                ids.append(contentsOf: args[i + 1].split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+                i += 2
+                continue
+            }
+            i += 1
+        }
+        return ids.isEmpty ? nil : Array(NSOrderedSet(array: ids)) as? [String] ?? ids
+    }
+    private static func cachedSnapshots(directory: URL) -> [String: UsageSnapshot] {
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .secondsSince1970
+        var merged: [String: UsageSnapshot] = [:]
+        if let data = try? Data(contentsOf: directory.appendingPathComponent("readings.json")),
+           let gui = try? decoder.decode([String: UsageSnapshot].self, from: data) {
+            merged = gui
+        }
+        struct ExternalSnap: Decodable { var snapshots: [String: UsageSnapshot]? }
+        if let data = try? Data(contentsOf: directory.appendingPathComponent("cli-readings.json")),
+           let cli = try? decoder.decode(ExternalSnap.self, from: data),
+           let snaps = cli.snapshots {
+            for (k, v) in snaps {
+                if let existing = merged[k], existing.fetchedAt >= v.fetchedAt { continue }
+                merged[k] = v
+            }
+        }
+        return merged
+    }
     static func run() async {
         var snapshots:[String:UsageSnapshot] = [:];var errors:[String:String] = [:]
         let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Teum")
         let streams = (try? Data(contentsOf:directory.appendingPathComponent("settings.json"))).flatMap(Preferences.read)?.streams ?? CodexProfiles.initial().streams
-        let enabled = streams.filter{$0.connected != false}
-        for s in streams where s.connected == false {errors[s.id] = "Teum 연결 해제됨"}
+        let requested = requestedStreams()
+        let requestedSet = requested.map(Set.init)
+        let ignoreCooldown = CommandLine.arguments.contains("--ignore-cooldown")
+        let cached = (!ignoreCooldown && requested == nil) ? cachedSnapshots(directory: directory) : [:]
+        let scoped = streams.filter { requestedSet == nil || requestedSet!.contains($0.id) }
+        let enabled = scoped.filter{$0.connected != false}
+        for s in scoped where s.connected == false {errors[s.id] = "Teum 연결 해제됨"}
         var seen = Set<String>()
-        let sources = enabled.filter{seen.insert($0.source == "agy" ? "agy" : $0.id).inserted}
-        await withTaskGroup(of:(Stream,UsageSnapshot?,String?).self) {group in
-            for s in sources {group.addTask {
-                do{return(s,try await Collector.fetch(s,directory:directory),nil)}
-                catch{return(s,nil,Collector.message(error,source:s.source))}
+        let sources = enabled.filter{seen.insert($0.source == "agy" ? "agy:"+$0.profile : $0.id).inserted}
+        let claudeSources = sources.filter { $0.source == "claude" }
+        let otherSources = sources.filter { $0.source != "claude" }
+        await withTaskGroup(of:[(Stream,UsageSnapshot?,String?)].self) {group in
+            for s in otherSources {group.addTask {
+                do{return[(s,try await Collector.fetch(s,directory:directory,forceFreshCredentials:true,allowRenewal:true,ignoreCooldown:ignoreCooldown),nil)]}
+                catch{return[(s,nil,Collector.message(error,source:s.source))]}
             }}
-            for await (stream,value,error) in group {
-                let targets = stream.source == "agy" ? enabled.filter{$0.source == "agy"} : [stream]
-                for target in targets {
-                    if var value {value.windows = QuotaStore.filtered(value.windows,for:target);snapshots[target.id] = value}
-                    else {errors[target.id] = error ?? "조회 실패"}
+            if !claudeSources.isEmpty {
+                group.addTask {
+                    var results: [(Stream,UsageSnapshot?,String?)] = []
+                    var fetchedCount = 0
+                    let now = Date()
+                    for s in claudeSources {
+                        if let existing = cached[s.id], !existing.windows.isEmpty,
+                           now.timeIntervalSince(existing.fetchedAt) >= -60,
+                           now.timeIntervalSince(existing.fetchedAt) < 240 {
+                            results.append((s, existing, nil))
+                            continue
+                        }
+                        if fetchedCount > 0 { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+                        fetchedCount += 1
+                        do{results.append((s,try await Collector.fetch(s,directory:directory,forceFreshCredentials:true,allowRenewal:true,ignoreCooldown:ignoreCooldown),nil))}
+                        catch{results.append((s,nil,Collector.message(error,source:s.source)))}
+                    }
+                    return results
+                }
+            }
+            for await batch in group {
+                for (stream,value,error) in batch {
+                    let targets = stream.source == "agy" ? enabled.filter{$0.source == "agy" && $0.profile == stream.profile} : [stream]
+                    for target in targets {
+                        if var value {value.windows = QuotaStore.filtered(value.windows,for:target);snapshots[target.id] = value}
+                        else {errors[target.id] = error ?? "조회 실패"}
+                    }
                 }
             }
         }
         let encoder = JSONEncoder();encoder.dateEncodingStrategy = .secondsSince1970
-        let result = Output(attemptedAt:Date().timeIntervalSince1970,snapshots:snapshots,errors:errors,streamNames:Dictionary(uniqueKeysWithValues:streams.map{($0.id,$0.name)}))
+        let result = Output(attemptedAt:Date().timeIntervalSince1970,requestedStreams:requested,snapshots:snapshots,errors:errors,streamNames:Dictionary(uniqueKeysWithValues:streams.map{($0.id,$0.name)}))
         if let data = try? encoder.encode(result) {print(String(decoding:data,as:UTF8.self))}
+        DistributedNotificationCenter.default().postNotificationName(Notification.Name("io.paul.teum.readingsDidUpdate"),object:nil,userInfo:nil,deliverImmediately:true)
     }
 }
 

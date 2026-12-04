@@ -22,9 +22,20 @@ public struct AntigravityProvider: QuotaProvider {
         // While the app runs, its own language server has the quota, and
         // needs no token: the one on disk is an hour old at most (issue #4).
         let local = await AntigravityLocal.read()
-        if case let .quota(snapshot) = local { return snapshot }
+        if case var .quota(snapshot) = local {
+            if snapshot.account == nil { snapshot.account = AntigravityCLI.accountEmail() }
+            return snapshot
+        }
         // Closed, or never installed: the CLI reports the same quota.
         if let snapshot = await AntigravityCLI.read() { return snapshot }
+        // When `agy` CLI is installed, do not fall back to the legacy Cloud Code
+        // `fetchAvailableModels` endpoint: it returns stale per-model quotas without
+        // 5h/weekly windows (e.g. Claude Opus ~0.16% -> 0% while grouped CLI quota is 100%).
+        if AntigravityCLI.executable() != nil {
+            throw ProviderError.usageUnavailable(L10n.t(
+                "Could not read quota from agy CLI.",
+                "无法从 agy CLI 读取额度。"))
+        }
 
         // Written at sign-in and never refreshed; refreshing it would take the
         // app's own OAuth client.

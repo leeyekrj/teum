@@ -1,7 +1,7 @@
 #!/bin/bash
 # Teum GitHub installer. Does not change AI host settings or disable Gatekeeper.
 set -euo pipefail
-version=v1.0.5
+version=v1.0.6
 app_dir=/Applications
 bin_dir="$HOME/.local/bin"
 launch=1
@@ -15,7 +15,7 @@ while [ "$#" -gt 0 ]; do
       shift 2;;
     --no-open) launch=0; shift;;
     --skip-cli) cli=0; shift;;
-    --help) printf '%s\n' '사용: bash install.sh [--version v1.0.5] [--app-dir 경로] [--bin-dir 경로] [--no-open] [--skip-cli]'; exit 0;;
+    --help) printf '%s\n' '사용: bash install.sh [--version v1.0.6] [--app-dir 경로] [--bin-dir 경로] [--no-open] [--skip-cli]'; exit 0;;
     *) die "알 수 없는 옵션: $1";;
   esac
 done
@@ -23,7 +23,7 @@ done
 major=$(sw_vers -productVersion | cut -d. -f1)
 [ "$major" -ge 14 ] || die 'macOS 14 이상이 필요합니다.'
 case "$(uname -m)" in arm64|x86_64) ;; *) die 'Apple Silicon 또는 Intel Mac이 필요합니다.';; esac
-[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '버전 형식은 v1.0.5입니다.'
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '버전 형식은 v1.0.6입니다.'
 case "$app_dir:$bin_dir" in *$'\n'*|*$'\r'*) die '경로에 줄바꿈을 쓸 수 없습니다.';; esac
 case "$app_dir" in /*) ;; *) die '--app-dir에는 절대 경로를 사용하세요.';; esac
 case "$bin_dir" in /*) ;; *) die '--bin-dir에는 절대 경로를 사용하세요.';; esac

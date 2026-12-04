@@ -621,24 +621,37 @@ public struct ClaudeProvider: QuotaProvider {
             "Authorization": "Bearer \(token)",
             "Accept": "application/json",
             "anthropic-beta": "oauth-2025-04-20",
-            "User-Agent": "claude-code/2.1.0",
+            "User-Agent": "claude-cli/\(claudeCodeVersion) (external, cli)",
         ]
     }
 
     /// One sign-in's reading: the card's, or another config dir's (#8).
-    public static func usage(token: String, plan: String?) async throws -> UsageSnapshot {
+    /// Requests `cedar_ember=1` on the primary call and reuses local config
+    /// identity when supplied, keeping each refresh to a single HTTP request.
+    public static func usage(token: String, plan: String?, localIdentity: Identity? = nil) async throws -> UsageSnapshot {
         let headers = headers(token: token)
-        let url = URL(string: "https://api.anthropic.com/api/oauth/usage")!
+        let url = URL(string: "https://api.anthropic.com/api/oauth/usage?cedar_ember=1")!
         let response = try await HTTP.get(url, headers: headers).requireOK()
         var snapshot = try parse(response.data)
         // The usage endpoint does not name the plan; Claude Code's item does.
         if snapshot.planName == nil { snapshot.planName = plan }
-        // Nor the account; /api/oauth/profile does. Memoized per token, so
-        // the extra request happens once per sign-in, not once per minute.
-        let identity = await profile(token: token)
+        // Prefer local `.claude.json` identity when available to avoid an extra
+        // `/api/oauth/profile` round trip on every CLI collector invocation.
+        let identity: Identity?
+        if let localIdentity, localIdentity.email != nil {
+            identity = localIdentity
+        } else {
+            identity = await profile(token: token)
+        }
         snapshot.account = identity?.email
-        if let identity,let name = LocalCredentials.claudeConfigPlan(identity:identity) {snapshot.planName = name}
-        snapshot.resetCredits = await resetCredits(headers: headers, token: token, windows: snapshot.windows)
+        if let identity, let name = LocalCredentials.claudeConfigPlan(identity: identity) { snapshot.planName = name }
+        if let inlineResets = resetCredits(response.data) {
+            let used = snapshot.windows.compactMap(\.usedPercent).reduce(0, +)
+            resetGrants.store(inlineResets.credits, token: token, used: used)
+            snapshot.resetCredits = inlineResets.credits
+        } else {
+            snapshot.resetCredits = await resetCredits(headers: headers, token: token, windows: snapshot.windows)
+        }
         return snapshot
     }
 

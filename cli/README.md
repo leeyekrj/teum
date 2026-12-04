@@ -10,6 +10,8 @@ teum-cli budget --host agy --model claude-opus-5-5-high --json
 teum-cli budget --host grok --json
 teum-cli doctor
 ```
+Claude Code는 `CLAUDE_CONFIG_DIR`로 구분합니다. `~/.claude-team`은 `--profile team`(스트림 `claude-team`)이고, 그 폴더로 실행한 세션의 훅은 자동으로 팀 시트 한도를 봅니다. `run --host claude --profile team`은 `CLAUDE_CONFIG_DIR`을 그 폴더로 맞춰 실행합니다.
+
 앱에서 감지한 `~/.codex-*` 프로필은 같은 이름의 `--profile`로 조회합니다. 예를 들어 `.codex-work`는 `--profile work`입니다. 실행 모델과 `CODEX_HOME`도 해당 프로필을 따릅니다. 계정·모델별 한도를 분리합니다. UI 경고 제외·숨김과 AI 예산은 별개입니다. 공통 한도와 해당 모델의 전용 한도 중 최소 잔여량을 고릅니다. 모델을 모르면 전용 한도는 판단하지 않습니다. 오래된 값·리셋 경과·조회 실패·Teum 연결 해제는 unknown입니다. Grok은 앱에서 Grok Bot 직접 조회를 연결한 뒤 조회·budget·gate를 지원합니다. `teum-cli budget --host grok --refresh --json`도 브라우저 없이 같은 사용량 API를 읽습니다. 이 Mac의 `grok` 명령은 기존 웹훅 클라이언트이므로 `teum-cli run --host grok`으로 호출하지 않습니다.
 
 ## 실제 조절
@@ -17,7 +19,7 @@ teum-cli doctor
 teum-cli run --host codex --profile work --model gpt-6.1-sol --prompt "작업 내용" --dry-run
 teum-cli run --host agy --model gemini-4-argon-medium --prompt "작업 내용"
 ```
-run으로 시작하는 **단발 작업**은 모델·effort·실행 대기·동시 실행 수를 실제 적용합니다. 기본은 20% 이하 절약, 5% 이하 긴축, 0% 소진 시 새 실행 중지입니다. dry-run은 계획만 봅니다. 이 CLI가 시작한 프로세스만 감시하고, 새로 확인된 소진은 해당 그룹에 SIGINT를 보냅니다. 다른 세션을 종료하거나 전역 모델·권한을 바꾸지 않습니다. 서버의 토큰 생성 속도를 직접 바꾸지는 못합니다.
+run으로 시작하는 **단발 작업**은 모델·effort·시작 간격을 실제 적용합니다. 동시 실행 수는 모든 모드에서 무제한입니다. 기본은 20% 이하 절약, 5% 이하 긴축, 0% 소진 시 새 실행 중지입니다. dry-run은 계획만 봅니다. 이 CLI가 시작한 프로세스만 감시하고, 새로 확인된 소진은 해당 그룹에 SIGINT를 보냅니다. 다른 세션을 종료하거나 전역 모델·권한을 바꾸지 않습니다. 서버의 토큰 생성 속도를 직접 바꾸지는 못합니다.
 
 이미 열린 세션에는 **훅의 권고 문맥**이 들어갑니다. 지원하지 않는 모델 변경을 했다고 보고하지 않습니다. PreToolUse는 비동기이고 훅은 네트워크를 호출하지 않습니다. 반복 문맥은 세션당 60초에 한 번입니다. 새 연결은 새 세션 또는 호스트의 훅·스킬 다시 불러오기 후 적용됩니다.
 
@@ -26,6 +28,8 @@ run으로 시작하는 **단발 작업**은 모델·effort·실행 대기·동�
 teum-cli policy show
 teum-cli policy set --stream claude --conserve 25 --critical 5 --stop-at 1
 teum-cli policy set --auto-switch off
+teum-cli policy set --conserve-mode off
+teum-cli policy set --conserve-mode on
 ```
 run과 gate는 소진이면 75, 미확인이면 78입니다. budget은 JSON 조회이므로 성공 시 0입니다. 설정은 Teum의 policy.json에만 저장하며 앱 설정은 덮어쓰지 않습니다.
 
@@ -56,3 +60,5 @@ python3 cli/install.py --uninstall
 저장소를 클론한 폴더에서 실행합니다. CLI가 이미 설치된 경우 기존 래퍼를 먼저 제거한 뒤 소스용 설치를 진행하세요. 이 고급 설치는 Claude·Codex·AGY·Kiro에 공통 스킬과 캐시 기반 훅을 추가합니다. 기존 훅·모델·YOLO·권한은 보존하고 변경 전 설정은 integration-backups에 저장합니다. 제거도 Teum 항목만 지웁니다.
 
 공식 규격: [Codex Hooks](https://learn.chatgpt.com/docs/hooks), [Claude Hooks](https://code.claude.com/docs/en/hooks). AGY·Kiro는 설치된 로컬 훅 규격을 대조합니다.
+
+앱 설정 → **AI 실행**에서 전체·계정별 절약·긴축 모드를 켜고 끕니다. 끌 때 기준값은 보존합니다. 전체 끄기는 모든 계정에 우선하며 한도 소진·미확인 실행 확인은 유지합니다. `max_parallel: null`은 동시 실행 무제한을 뜻하고, 이전 `--queue-timeout` 옵션은 호환용으로만 받습니다.

@@ -174,7 +174,9 @@ enum CapacityEstimator {
                 let root = home.appendingPathComponent(stream.profile.isEmpty ? ".codex" : ".codex-\(stream.profile)")
                 result[stream.id] = codex(sessions:root.appendingPathComponent("sessions"),now:now)
             case "claude":
-                result[stream.id] = claude(samples:samples[stream.id] ?? [],cache:tokenCache,now:now)
+                // A profile (team seat) writes to the same ~/.claude/projects as the default
+                // sign-in, so its tokens cannot be told apart from the default's.
+                result[stream.id] = stream.profile.isEmpty ? claude(samples:samples[stream.id] ?? [],cache:tokenCache,now:now) : CapacityEstimate(method:"none",note:"개인 클로드와 기록이 섞여 추정 안 함",measuredAt:now)
             default:
                 result[stream.id] = CapacityEstimate(method:"none",note:"Teum이 읽는 토큰 기록 없음",measuredAt:now)
             }

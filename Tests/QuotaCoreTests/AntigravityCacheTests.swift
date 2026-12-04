@@ -31,5 +31,21 @@ import QuotaModel
         cache.store(delayed, now: delayed.fetchedAt)
         precondition(cache.reading(now: reset.addingTimeInterval(10)) == nil, "Delayed server response cannot block reset retries")
         print("PASS: AGY cache reset/TTL regression checks (6)")
+
+        // 가짜 HOME에는 전용 키체인을 만들어 "키체인 발견할 수 없음" 창을 막는다.
+        let fake = FileManager.default.temporaryDirectory
+            .appendingPathComponent("teum-agy-kc-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)
+        let kcFile = fake.appendingPathComponent("Library/Keychains/agy.keychain-db")
+        defer {
+            _ = ToolRunner.run("/usr/bin/security", ["delete-keychain", kcFile.path], timeout: 10, environment: ["HOME": fake.path])
+            try? FileManager.default.removeItem(at: fake)
+        }
+        precondition(AntigravityCLI.ensureKeychain(home: fake), "Prepare keychain for fake HOME")
+        precondition(FileManager.default.fileExists(atPath: fake.appendingPathComponent("Library/Keychains/login.keychain-db").path), "Keychain file exists")
+        _ = ToolRunner.run("/usr/bin/security", ["lock-keychain", kcFile.path], timeout: 10, environment: ["HOME": fake.path])
+        precondition(AntigravityCLI.ensureKeychain(home: fake), "Re-unlocks locked keychain after reboot")
+        precondition(AntigravityCLI.ensureKeychain(home: FileManager.default.homeDirectoryForCurrentUser), "Real HOME is left alone")
+        print("PASS: AGY fake-HOME keychain preparation (4)")
     }
 }

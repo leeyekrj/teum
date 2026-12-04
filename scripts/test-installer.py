@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-archive = root/'dist/Teum-1.0.5-macOS-universal.zip'
+archive = root/'dist/Teum-1.0.6-macOS-universal.zip'
 assert archive.is_file(), 'Build the release first'
 with tempfile.TemporaryDirectory(prefix='teum-install-test-') as temporary:
     base = Path(temporary)

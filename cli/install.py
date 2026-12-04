@@ -60,7 +60,7 @@ def discover(home,output):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--home',type=Path,default=Path.home());p.add_argument('--trust-codex',action='store_true');p.add_argument('--uninstall',action='store_true');args=p.parse_args()
     home=args.home.expanduser().resolve();data=home/'Library/Application Support/Teum';backup=data/'integration-backups'/time.strftime('%Y%m%d-%H%M%S');backups=[]
-    rule='---\ninclusion: always\n---\nTeum 사용량 훅을 참고합니다. 오래된 값은 자동 제어에 쓰지 않고 `~/.local/bin/teum-cli budget --host kiro --model 실제모델 --json`으로 확인합니다. 상세는 teum-cli 스킬을 읽습니다. 훅은 현재 모델을 강제로 바꾸지 않습니다. 새 단발 작업은 teum-cli run으로 모델·동시 실행·대기를 적용합니다. UI 경고 제외는 AI 예산 제외가 아닙니다.\n'
+    rule='---\ninclusion: always\n---\nTeum 사용량 훅을 참고합니다. 오래된 값은 자동 제어에 쓰지 않고 `~/.local/bin/teum-cli budget --host kiro --model 실제모델 --json`으로 확인합니다. 상세는 teum-cli 스킬을 읽습니다. 훅은 현재 모델을 강제로 바꾸지 않습니다. 새 단발 작업은 teum-cli run으로 모델·시작 간격을 적용합니다. 동시 실행은 모든 모드에서 무제한입니다. UI 경고 제외는 AI 예산 제외가 아닙니다.\n'
     steering=home/'.kiro/steering/teum-budget.md'
     steering_owned = steering.is_file() and steering.read_text() == rule
     if not args.uninstall and steering.exists() and not steering_owned:

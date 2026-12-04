@@ -70,6 +70,11 @@ bash /tmp/teum-install.sh
   CODEX_HOME=~/.codex-work codex login
   ```
   로그인이 끝나면 **Teum 설정 → 연결 → `프로필 찾기`** 버튼을 누르세요(앱을 다시 시작해도 자동 감지합니다). 추가된 프로필은 **설정 → 계정과 순서**에서 원하는 이름(예: `코덱스 회사`, `코덱스 서브`)과 색상으로 바꿀 수 있습니다.
+- **Claude Code 다중 계정(팀 시트 등)**: 같은 이메일의 팀 조직처럼 다른 Claude 로그인은 설정 폴더(`~/.claude-<이름>`)를 따로 두고 로그인합니다.
+  ```bash
+  CLAUDE_CONFIG_DIR=~/.claude-team claude auth login
+  ```
+  Teum은 그 폴더 경로로 만들어진 키체인 항목의 이름만 확인해 `클로드 팀` 행을 만듭니다. 로그인 후 **설정 → 연결 → `프로필 찾기`**를 누르거나 앱을 다시 시작하세요. 접근 토큰은 그 폴더로 Claude Code가 실행될 때만 갱신되므로, 한동안 쓰지 않으면 마지막 값이 이전 값으로 남습니다.
 - **Antigravity (AGY)**: 하나의 앱 로그인에서 `AGY 클로드(Claude · GPT)`와 `AGY 일반(Gemini)` 두 모델 그룹의 한도를 자동으로 분리해 보여줍니다.
 - **Claude Code · Kiro · Grok**: 현재 각 CLI·앱에 로그인된 활성 계정을 연결합니다. 계정을 전환하려면 **설정 → 연결**에서 `다시 로그인`(또는 앱 열기) 후 `모두 다시 확인`을 누르면 됩니다.
 
@@ -103,7 +108,7 @@ zsh build.sh
 build/Teum.app/Contents/MacOS/Teum --self-test
 python3 -m unittest discover -s cli/tests
 ```
-Universal 릴리스 제작: `python3 scripts/package-release.py --version 1.0.5`. 두 아키텍처를 빌드하므로 시간이 더 걸립니다. 패키지는 `dist/`에 생성됩니다.
+Universal 릴리스 제작: `python3 scripts/package-release.py --version 1.0.6`. 두 아키텍처를 빌드하므로 시간이 더 걸립니다. 패키지는 `dist/`에 생성됩니다.
 
 ## 라이선스
 Teum은 [MIT License](LICENSE)로 배포합니다. 사용량 수집기와 모델 일부는 QuotaBar의 MIT 소스에서 가져왔습니다. QuotaBar·OpenUsage·CodexBar·codex-island·theSVG의 [출처와 라이선스 고지](THIRD_PARTY_NOTICES.md)를 소스와 앱 배포본에 포함합니다. Teum은 공급자들의 공식·제휴·후원 앱이 아닙니다.

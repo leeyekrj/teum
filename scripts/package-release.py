@@ -15,7 +15,7 @@ def run(*args):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--version', default='1.0.5')
+    p.add_argument('--version', default='1.0.6')
     p.add_argument('--test-x86_64', action='store_true')
     args = p.parse_args()
     import re

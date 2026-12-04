@@ -10,12 +10,14 @@ description: "Teum 사용량·리셋 시각을 조회해 Claude Code·Codex(다�
 ```bash
 teum-cli budget --host codex --profile work --model gpt-6.1-sol --json
 teum-cli budget --host claude --model opus --json
+teum-cli budget --host claude --profile team --model opus --json
 teum-cli budget --host agy --model gemini-4-argon-medium --json
 teum-cli budget --host kiro --model claude-opus-5.5 --json
 ```
+- Claude Code는 `CLAUDE_CONFIG_DIR`로 개인(`~/.claude`)과 팀 시트(`~/.claude-team`, `--profile team`)를 구분합니다. 팀 폴더로 실행한 세션의 훅은 자동으로 팀 한도를 봅니다.
 - Codex는 `CODEX_HOME`으로 기본(`~/.codex`)과 추가 프로필(`~/.codex-<이름>`)을 구분합니다. AGY는 실제 모델명으로 Claude/GPT 또는 Gemini 그룹을 선택합니다.
 - `fresh:false`·`stage:unknown`이면 `teum-cli refresh` 후 다시 봅니다. 과거 값으로 0%나 100%를 추정하지 않습니다. 조회는 AI 추론을 쓰지 않고 로그인도 전환하지 않습니다.
-- `normal`: 현재 작업 유지. `conserve`: 반복·큰 입력·새 병렬 작업을 줄이고 `recommended_model` 검토. `critical`: 순차 실행과 마무리·인계 우선. `pause`: 새 추론 작업 중지, 현재 상태와 재개 조건을 파일에 남깁니다.
+- `normal`: 현재 작업 유지. `conserve`: 반복·큰 입력을 줄이고 `recommended_model` 검토. `critical`: 가벼운 모델과 마무리·인계 검토. 모든 모드에서 동시 실행 수는 무제한(`max_parallel: null`). `pause`: 새 추론 작업 중지, 현재 상태와 재개 조건을 파일에 남깁니다.
 - 장시간 작업은 `poll_seconds` 간격으로 확인합니다. 모델별 한도가 있는 Claude는 `--model`에 실제 모델을 줍니다. 모델을 모르면 공통 한도만 판단됩니다.
 - UI의 경고 제외/숨김은 **AI 예산 제외가 아닙니다.** 임계값은 `teum-cli policy show` 또는 `policy set`으로 별도 관리합니다. 사용자가 이번 작업에 준 예산·중단 조건이 우선합니다.
 
@@ -24,13 +26,14 @@ teum-cli budget --host kiro --model claude-opus-5.5 --json
 teum-cli run --host codex --profile work --model gpt-6.1-sol --prompt "범위가 정해진 작업" --dry-run
 teum-cli run --host agy --model gemini-4-argon-medium --prompt "범위가 정해진 작업"
 ```
-`run`은 단발 실행용입니다. 새 프로세스의 모델·effort·실행 대기·동시 실행 수를 적용합니다. 소진/미확인 상태면 실행하지 않습니다. 실행 중 새로 확인된 소진은 **자기가 시작한 프로세스 그룹에만 SIGINT**를 보내며 강제 종료하지 않습니다. 다른 앱·세션을 종료하거나 전역 기본 모델을 바꾸지 않습니다. 권한·샌드박스 옵션은 추가하지 않습니다.
+`run`은 단발 실행용입니다. 새 프로세스의 모델·effort·시작 간격을 적용합니다. 동시 실행 슬롯·대기열 제한은 없습니다. 소진/미확인 상태면 실행하지 않습니다. 실행 중 새로 확인된 소진은 **자기가 시작한 프로세스 그룹에만 SIGINT**를 보내며 강제 종료하지 않습니다. 다른 앱·세션을 종료하거나 전역 기본 모델을 바꾸지 않습니다. 권한·샌드박스 옵션은 추가하지 않습니다.
 
 현재 네이티브 세션에 들어오는 훅은 **권고 문맥**입니다. 훅이 그 세션의 모델·서버 토큰 속도를 이미 바꿨다고 말하지 않습니다. 실제 지원되는 `/model`·호스트 API 또는 새 `run` 실행을 사용하고, 지원하지 않으면 중단·인계 후 사용자가 선택하게 합니다. 이 스킬은 새 하위 에이전트 실행 권한을 부여하지 않습니다.
 
 ## 명령과 결과
 - `status --json`: 연결된 계정의 값·윈도·freshness. `refresh`: 실제 값 새로 읽기.
 - `gate ...`: 사용 가능 0, 소진 75, 미확인 78. `budget`은 상태를 JSON으로 읽는 용도라 성공 시 0.
+- 앱 설정 → **AI 실행**에서 전체·계정별 절약·긴축 모드를 켜고 끕니다. CLI는 `policy set --conserve-mode off|on`이며 `--stream`으로 계정별 설정을 바꿉니다. 기준값을 보존하고 전체 끄기가 우선합니다. 끄면 모델·effort·시작 간격의 자동 절약 조절이 중지됩니다. 소진·미확인 실행 확인은 유지합니다.
 - `policy set --stream claude --conserve 20 --critical 5 --stop-at 0`: 해당 스트림만 기준 변경. `--auto-switch off`로 자동 모델 변경 해제.
 - `doctor`: 수집기·데이터·설치된 연결 확인.
 설정·캐시는 `~/Library/Application Support/Teum/`입니다. 인증 토큰을 CLI 출력·스킬·인계 문서에 복사하지 않습니다.

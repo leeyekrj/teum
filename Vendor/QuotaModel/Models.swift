@@ -977,6 +977,7 @@ public enum ProviderError: LocalizedError, Sendable {
     case needsAuthorization(hint: String)
     case unauthorized
     case rateLimited
+    case rateLimitedAfter(TimeInterval)
     case http(Int)
     case badResponse
     case network(String)
@@ -1021,7 +1022,7 @@ public enum ProviderError: LocalizedError, Sendable {
             return L10n.t(
                 "Session expired — sign in again with the provider CLI or update the credential in Settings.",
                 "会话已过期 —— 请重新用服务商 CLI 登录，或在设置中更新凭据。")
-        case .rateLimited:
+        case .rateLimited, .rateLimitedAfter:
             return L10n.t(
                 "Rate limited by the provider. Try again in a few minutes.",
                 "被服务商限流，请几分钟后重试。")

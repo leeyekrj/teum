@@ -202,8 +202,13 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(self.budget('grok')['remaining_percent'],8)
         self.assertEqual(self.budget('grok')['stage'],'conserve')
     def test_grok_run_is_not_webhook_send(self):
-        with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(t.main(['run','--host','grok','--prompt','must not send']),2)
+        with patch.object(t, 'binary', return_value='/fake/grok'), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(t.main(['run','--host','grok','--prompt','synthetic','--dry-run']),0)
+        plan=json.loads(out.getvalue())
+        self.assertEqual(plan['selected_model'],'grok-4.7')
+        self.assertEqual(plan['command'],['/fake/grok','-p','synthetic','--always-approve','--model','grok-4.7'])
+        self.assertFalse(plan['changes_global_model'])
+        self.assertEqual(t.build_command('grok','test','grok-4.7','critical',['--effort','xhigh'])[-2:],['--effort','xhigh'])
     def test_unknown_agy_model_refused(self):
         with self.assertRaises(ValueError):t.resolve_stream('agy','unknown-model')
     def test_no_automatic_host_guess(self):
@@ -248,5 +253,87 @@ class QuotaTests(unittest.TestCase):
         self.fixtures['claude']['fetchedAt']=self.now-700;self.save()
         with patch.object(t,'refresh') as refresh,patch('sys.stdin',io.StringIO('{}')),contextlib.redirect_stdout(io.StringIO()) as out:t.main(['hook','--host','claude','--event','SessionStart'])
         result=json.loads(out.getvalue());self.assertNotIn('continue',result);self.assertNotIn('permissionDecision',result['hookSpecificOutput']);refresh.assert_not_called()
+    def test_custom_agy_profile_routing(self):
+        self.assertEqual(t.resolve_stream('agy',profile='work'),'agy-work')
+        with self.assertRaises(ValueError):t.resolve_stream('agy',profile='../bad')
+    def test_claude_profile_routing(self):
+        self.assertEqual(t.resolve_stream('claude'),'claude')
+        self.assertEqual(t.resolve_stream('claude',profile='team'),'claude-team')
+        with patch.dict(os.environ,{'CLAUDE_CONFIG_DIR':'/Users/test/.claude-team/'}):self.assertEqual(t.resolve_stream('claude'),'claude-team')
+        with patch.dict(os.environ,{'CLAUDE_CONFIG_DIR':'/Users/test/.claude'}):self.assertEqual(t.resolve_stream('claude'),'claude')
+        with patch.dict(os.environ,{'CLAUDE_CONFIG_DIR':'/tmp/something'}):
+            with self.assertRaises(ValueError):t.resolve_stream('claude')
+        with self.assertRaises(ValueError):t.resolve_stream('claude',profile='../other')
+    def test_claude_team_budget_is_its_own(self):
+        t.atomic_json(self.data/'settings.json',{'notchStyle':'mixed','streams':[{'id':'claude','source':'claude','name':'클로드'},{'id':'claude-team','source':'claude','profile':'team','name':'클로드 팀'}]})
+        self.fixtures['claude-team']['windows'][1]['usedPercent']=85;self.save()
+        self.assertEqual([s['id'] for s in t.status(self.now)['streams']],['claude','claude-team'])
+        with patch.dict(os.environ,{'CLAUDE_CONFIG_DIR':str(Path.home()/'.claude-team')}):b=t.assess(t.status(self.now),t.resolve_stream('claude'))
+        self.assertEqual((b['stream'],b['remaining_percent']),('claude-team',15))
+        self.assertEqual(self.budget()['remaining_percent'],80)
+    def test_refresh_keeps_claude_profile_snapshots(self):
+        payload={'schemaVersion':1,'attemptedAt':self.now,'snapshots':{'claude-work':{'fetchedAt':self.now,'windows':[]}},'errors':{}}
+        completed=t.subprocess.CompletedProcess([],0,stdout=json.dumps(payload),stderr='')
+        with patch.object(t,'native_binary',return_value=Path('/tmp/teum-fixture')),patch.object(t.subprocess,'run',return_value=completed):t.refresh(force=True)
+        self.assertIn('claude-work',t.read_json(self.data/'cli-readings.json')['snapshots'])
+    def test_claude_run_uses_that_config_dir(self):
+        t.atomic_json(self.data/'settings.json',{'notchStyle':'mixed','streams':[{'id':'claude','source':'claude'},{'id':'claude-team','source':'claude','profile':'team'}]})
+        for profile,expected in [('team',str(Path.home()/'.claude-team')),('default',None)]:
+            with patch.dict(os.environ,{'CLAUDE_CONFIG_DIR':'/elsewhere/.claude-other'}),patch.object(t,'binary',return_value='/fake/claude'),patch.object(t.subprocess,'Popen') as pop,contextlib.redirect_stderr(io.StringIO()):
+                pop.return_value.poll.return_value=0;pop.return_value.returncode=0
+                self.assertEqual(t.main(['run','--host','claude','--profile',profile,'--model','opus','--prompt','test','--no-refresh']),0)
+            self.assertEqual(pop.call_args.kwargs['env'].get('CLAUDE_CONFIG_DIR'),expected)
+
+    def test_conserve_toggle_preserves_thresholds_and_stop(self):
+        p=copy.deepcopy(t.DEFAULT_POLICY);p['streams']={'claude':{'conserve_below':33,'critical_below':7}}
+        t.atomic_json(self.data/'policy.json',p)
+        self.fixtures['claude']['windows'][0]['usedPercent']=98;self.save()
+        self.assertEqual(self.budget()['stage'],'critical')
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(t.main(['policy','set','--conserve-mode','off']),0)
+        self.assertEqual(self.budget()['stage'],'normal')
+        self.assertEqual(self.budget()['launch_delay_seconds'],0)
+        self.assertIsNone(self.budget()['recommended_model'])
+        self.assertEqual(t.policy()['streams']['claude']['conserve_below'],33)
+        self.fixtures['claude']['windows'][0]['usedPercent']=100;self.save()
+        self.assertEqual(self.budget()['stage'],'pause')
+        self.fixtures['claude']['windows'][0]['usedPercent']=98;self.save()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(t.main(['policy','set','--conserve-mode','on']),0)
+        self.assertEqual(self.budget()['stage'],'critical')
+    def test_stream_toggle_and_global_off(self):
+        for key in self.fixtures:self.fixtures[key]['windows'][0]['usedPercent']=98
+        self.save()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(t.main(['policy','set','--stream','claude','--conserve-mode','off']),0)
+        self.assertEqual(self.budget()['stage'],'normal')
+        self.assertEqual(self.budget('codex')['stage'],'critical')
+        with contextlib.redirect_stdout(io.StringIO()):
+            t.main(['policy','set','--conserve-mode','off'])
+            t.main(['policy','set','--stream','codex','--conserve-mode','on'])
+        self.assertEqual(self.budget('codex')['stage'],'normal')
+    def test_all_stages_have_unlimited_concurrency(self):
+        for used in [10,85,98,100]:
+            self.fixtures['claude']['windows'][0]['usedPercent']=used;self.save()
+            self.assertIsNone(self.budget()['max_parallel'])
+            self.assertIn('동시 실행 제한 없음',t.summary(self.budget()))
+        self.fixtures['claude']['fetchedAt']=self.now-900;self.save()
+        self.assertEqual(self.budget()['stage'],'unknown');self.assertIsNone(self.budget()['max_parallel'])
+    def test_four_real_processes_ignore_legacy_two_slots(self):
+        import concurrent.futures, fcntl, sys
+        locks=self.data/'run-slots';locks.mkdir()
+        held=[(locks/('claude-'+str(i)+'.lock')).open('a+') for i in range(2)]
+        for lock in held:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        args=t.parser().parse_args(['run','--host','claude','--model','opus','--prompt','fixture','--no-refresh','--queue-timeout','0'])
+        script="import time, pathlib, os; p=pathlib.Path(%r)/str(os.getpid()); start=time.monotonic(); time.sleep(.5); p.write_text(str(start)+' '+str(time.monotonic()))"%str(self.data)
+        try:
+            with patch.object(t,'build_command',return_value=[sys.executable,'-c',script]),contextlib.redirect_stderr(io.StringIO()):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    self.assertEqual(list(pool.map(lambda _:t.run(args),range(4))),[0]*4)
+            spans=[list(map(float,p.read_text().split())) for p in self.data.iterdir() if p.name.isdigit()]
+            self.assertEqual(len(spans),4)
+            self.assertLess(max(x[0] for x in spans),min(x[1] for x in spans))
+        finally:
+            for lock in held:lock.close()
 
 if __name__=='__main__':unittest.main()

@@ -136,6 +136,55 @@ public enum LocalCredentials {
         probeClaude().plan
     }
 
+    // Teum: another CLAUDE_CONFIG_DIR's sign-in (a team seat on the same
+    // email), read the same quiet way as the card's: no dialog, no renewal.
+    public static func claudeOAuthToken(service: String) -> String? {
+        claudeLookup(service: service).token
+    }
+
+    public static func claudeCredentialState(service: String) -> ClaudeCredentialState {
+        claudeLookup(service: service).state
+    }
+
+    public struct ClaudeCredentialInfo: Sendable, Equatable {
+        public let state: ClaudeCredentialState
+        public let token: String?
+        public let plan: String?
+        public let expiresAt: Date?
+
+        public var isExpiredOrExpiring: Bool {
+            guard let expiresAt else { return false }
+            return expiresAt <= Date().addingTimeInterval(60)
+        }
+    }
+
+    /// Quietly reads a Claude Code keychain item. When `fresh` is true, or when
+    /// the memoized entry is already expired/unavailable, bypasses the 60s memo
+    /// so a fresh sign-in/renewal in Terminal is picked up immediately.
+    public static func claudeCredential(service: String = claudeService, fresh: Bool = false) -> ClaudeCredentialInfo {
+        let lookup: ClaudeLookup
+        if fresh {
+            lookup = readClaudeNow(service: service)
+        } else {
+            let cached = service == claudeService ? probeClaude() : claudeLookup(service: service)
+            let expired = cached.expiresAt.map { $0 <= Date().addingTimeInterval(60) } ?? false
+            if cached.state != .available || expired {
+                lookup = readClaudeNow(service: service)
+            } else {
+                lookup = cached
+            }
+        }
+        return ClaudeCredentialInfo(state: lookup.state, token: lookup.token, plan: lookup.plan, expiresAt: lookup.expiresAt)
+    }
+
+    public static func claudeTokenExpiry(service: String) -> Date? {
+        claudeCredential(service: service).expiresAt
+    }
+
+    public static func claudePlanName(service: String) -> String? {
+        claudeLookup(service: service).plan
+    }
+
     public static func claudeCredentialRoute() -> ClaudeLookupRoute {
         probeClaude().via
     }

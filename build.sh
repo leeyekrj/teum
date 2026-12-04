@@ -31,13 +31,17 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Teum</string>
 <key>CFBundleIconFile</key><string>Teum.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.5</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.0.6</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+sign_id="${TEUM_SIGN_IDENTITY:-}"
+if [[ -z "$sign_id" && -f "$HOME/.config/teum/sign-identity" ]]; then
+  sign_id="$(head -n 1 "$HOME/.config/teum/sign-identity" | tr -d '\r\n')"
+fi
+codesign --force --sign "${sign_id:--}" "$app"
 echo "만들었어요: $PWD/$app"

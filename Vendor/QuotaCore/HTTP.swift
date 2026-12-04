@@ -9,6 +9,8 @@ public struct HTTPResponse: Sendable {
     /// Where the request ended up after redirects — a console page that
     /// sends an expired session to its sign-in host says so only here.
     public var url: URL? = nil
+    /// Parsed `Retry-After` header in seconds when present (e.g. HTTP 429).
+    public var retryAfter: TimeInterval? = nil
 
     public func json<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) throws -> T {
         do {
@@ -23,7 +25,9 @@ public struct HTTPResponse: Sendable {
         switch status {
         case 200...299: return self
         case 401, 403: throw ProviderError.unauthorized
-        case 429: throw ProviderError.rateLimited
+        case 429:
+            if let seconds = retryAfter, seconds > 0 { throw ProviderError.rateLimitedAfter(seconds) }
+            throw ProviderError.rateLimited
         default: throw ProviderError.http(status)
         }
     }
@@ -109,12 +113,30 @@ public enum HTTP {
                 throw ProviderError.badResponse
             }
             logRequest(method, url, status: http.statusCode)
-            return HTTPResponse(status: http.statusCode, data: data, url: http.url)
+            let retryAfter = Self.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
+            return HTTPResponse(status: http.statusCode, data: data, url: http.url, retryAfter: retryAfter)
         } catch let error as ProviderError {
             throw error
         } catch {
             throw ProviderError.network(error.localizedDescription)
         }
+    }
+
+    /// Parses an HTTP `Retry-After` header value (delta-seconds or IMF-fixdate).
+    public static func parseRetryAfter(_ raw: String?, now: Date = .now) -> TimeInterval? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        if let seconds = Double(trimmed), seconds.isFinite, seconds > 0 { return seconds }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) {
+                let delta = date.timeIntervalSince(now)
+                return delta > 0 ? delta : nil
+            }
+        }
+        return nil
     }
 
     /// `send` as a value, for code that takes its transport as a parameter
