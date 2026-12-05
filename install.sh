@@ -1,7 +1,7 @@
 #!/bin/bash
 # Teum GitHub installer. Does not change AI host settings or disable Gatekeeper.
 set -euo pipefail
-version=v1.0.6
+version=v1.0.7
 app_dir=/Applications
 bin_dir="$HOME/.local/bin"
 launch=1
@@ -15,7 +15,7 @@ while [ "$#" -gt 0 ]; do
       shift 2;;
     --no-open) launch=0; shift;;
     --skip-cli) cli=0; shift;;
-    --help) printf '%s\n' '사용: bash install.sh [--version v1.0.6] [--app-dir 경로] [--bin-dir 경로] [--no-open] [--skip-cli]'; exit 0;;
+    --help) printf '%s\n' '사용: bash install.sh [--version v1.0.7] [--app-dir 경로] [--bin-dir 경로] [--no-open] [--skip-cli]'; exit 0;;
     *) die "알 수 없는 옵션: $1";;
   esac
 done

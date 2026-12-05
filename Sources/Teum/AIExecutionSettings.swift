@@ -52,14 +52,42 @@ struct AIExecutionPolicy {
 struct AIExecutionSettings:View {
     let directory:URL
     let streams:[Stream]
+    var store:QuotaStore? = nil
+    @State private var subtab:Int
     @State private var policy = AIExecutionPolicy(values:[:])
     @State private var error:String?
     @State private var saving = false
-    init(directory:URL,streams:[Stream]) {
-        self.directory = directory;self.streams = streams
+    init(directory:URL,streams:[Stream],store:QuotaStore? = nil,initialSubtab:Int = 1) {
+        self.directory = directory;self.streams = streams;self.store = store
+        _subtab = State(initialValue:store != nil ? initialSubtab : 0)
         _policy = State(initialValue:(try? AIExecutionPolicy.read(directory)) ?? AIExecutionPolicy(values:[:]))
     }
     var body:some View {
+        VStack(alignment:.leading,spacing:22) {
+            if store != nil {
+                HStack(spacing:4) {
+                    subtabButton("에이전트 분배", id: 1)
+                    subtabButton("한도 · 절약", id: 0)
+                }
+                .padding(3)
+                .background(Color.white.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+            }
+            if subtab == 1, let store {
+                AgentRoutingSettings(store:store,router:store.router)
+            } else {
+                quotaControls
+            }
+        }
+    }
+    private func subtabButton(_ title:String,id:Int)->some View {
+        Button {withAnimation(Motion.feedback){subtab = id}} label:{
+            Text(title).font(.system(size:11,weight:subtab == id ? .semibold : .regular))
+                .padding(.horizontal,14).padding(.vertical,6)
+                .background(subtab == id ? Color.white.opacity(0.14) : .clear,in:RoundedRectangle(cornerRadius:6))
+                .foregroundStyle(subtab == id ? Ink.text : Ink.secondary)
+        }.buttonStyle(TeumTogglePressStyle())
+    }
+    private var quotaControls:some View {
         VStack(alignment:.leading,spacing:26) {
             VStack(alignment:.leading,spacing:12) {
                 HStack {

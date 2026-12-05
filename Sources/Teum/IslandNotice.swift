@@ -2,7 +2,7 @@ import SwiftUI
 import QuotaModel
 
 struct IslandNotice:Identifiable {
-    enum Kind {case reset,recovery,low,empty,pace,goalNear,goalReached}
+    enum Kind {case reset,recovery,low,empty,pace,goalNear,goalReached,route}
     var id = UUID()
     let stream:Stream
     let windowID:String
@@ -10,9 +10,9 @@ struct IslandNotice:Identifiable {
     let before:Double
     let remaining:Double
     let detail:String
-    var title:String {switch kind {case .reset,.recovery:"한도가 리셋됐어요";case .low:"잔여량이 줄었어요";case .empty:"사용량을 모두 썼어요";case .pace:"고른 사용 기준보다 빨라요";case .goalNear:"오늘 목표가 얼마 남지 않았어요";case .goalReached:"오늘 사용 목표에 도달했어요"}}
+    var title:String {switch kind {case .reset,.recovery:"한도가 리셋됐어요";case .low:"잔여량이 줄었어요";case .empty:"사용량을 모두 썼어요";case .pace:"고른 사용 기준보다 빨라요";case .goalNear:"오늘 목표가 얼마 남지 않았어요";case .goalReached:"오늘 사용 목표에 도달했어요";case .route:"에이전트를 배분했어요"}}
     var isGoal:Bool {kind == .goalNear || kind == .goalReached}
-    var valueCaption:String {isGoal ? "% 목표 남음" : "% 남음"}
+    var valueCaption:String {kind == .route ? "슬롯" : isGoal ? "% 목표 남음" : "% 남음"}
 }
 
 /// Announcements come only from newly fetched, valid provider data.
@@ -102,19 +102,20 @@ struct IslandNoticeView:View {
     init(notice:IslandNotice,settled:Bool = false) {
         self.notice = notice;self.settled = settled
         _arrived = State(initialValue:settled);_textArrived = State(initialValue:settled);_valueArrived = State(initialValue:settled)
-        _ring = State(initialValue:max(0,min(1,notice.before/100)));_number = State(initialValue:notice.before)
+        _ring = State(initialValue:notice.kind == .route ? 1.0 : max(0,min(1,notice.before/100)));_number = State(initialValue:notice.before)
     }
-    private var color:Color {notice.kind == .reset || notice.kind == .recovery ? notice.stream.tint : notice.kind == .empty ? Ink.red : Ink.amber}
+    private var color:Color {notice.kind == .reset || notice.kind == .recovery || notice.kind == .route ? notice.stream.tint : notice.kind == .empty ? Ink.red : Ink.amber}
+    private var targetRing:Double {notice.kind == .route ? 1.0 : notice.remaining/100}
     var body:some View {
         HStack(spacing:14) {
             ZStack {
                 Circle().stroke(color.opacity(0.14),lineWidth:3)
-                Circle().trim(from:0,to:settled ? notice.remaining/100 : ring).stroke(color,style:StrokeStyle(lineWidth:3,lineCap:.round)).rotationEffect(.degrees(-90))
+                Circle().trim(from:0,to:settled ? targetRing : ring).stroke(color,style:StrokeStyle(lineWidth:3,lineCap:.round)).rotationEffect(.degrees(-90))
                 BrandMark(stream:notice.stream,size:20)
             }.frame(width:40,height:40).opacity(arrived ? 1 : 0).scaleEffect(reduceMotion || arrived ? 1 : 0.94)
             VStack(alignment:.leading,spacing:5) {
                 Text(notice.title).font(.system(size:14,weight:.semibold))
-                Text("\(notice.stream.name) · \(notice.detail)").font(.system(size:11)).foregroundStyle(Ink.secondary).lineLimit(1)
+                Text(notice.kind == .route ? notice.detail : "\(notice.stream.name) · \(notice.detail)").font(.system(size:11)).foregroundStyle(Ink.secondary).lineLimit(1)
             }.opacity(textArrived ? 1 : 0).offset(y:reduceMotion || textArrived ? 0 : 5)
             Spacer(minLength:8)
             HStack(alignment:.firstTextBaseline,spacing:4) {
@@ -124,12 +125,12 @@ struct IslandNoticeView:View {
         }.padding(.horizontal,32).frame(height:80).background(.black).foregroundStyle(Ink.text)
             .onAppear {
                 if settled || reduceMotion {
-                    arrived = true;textArrived = true;valueArrived = true;number = notice.remaining;ring = notice.remaining/100;return
+                    arrived = true;textArrived = true;valueArrived = true;number = notice.remaining;ring = targetRing;return
                 }
                 withAnimation(.spring(response:0.45,dampingFraction:1).delay(0.04)){arrived = true}
                 withAnimation(.easeOut(duration:0.24).delay(0.1)){textArrived = true}
                 withAnimation(.easeOut(duration:0.22).delay(0.16)){valueArrived = true}
-                withAnimation(.timingCurve(0.16,1,0.3,1,duration:0.9).delay(0.12)){ring = notice.remaining/100}
+                withAnimation(.timingCurve(0.16,1,0.3,1,duration:0.9).delay(0.12)){ring = targetRing}
                 withAnimation(.easeOut(duration:0.75).delay(0.18)){number = notice.remaining}
             }.accessibilityElement(children:.combine)
     }

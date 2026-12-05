@@ -5,20 +5,35 @@ struct DailyGoalProgress:View {
     @ObservedObject var goals:DailyGoalsStore
     var openSettings:()->Void = {}
     @State private var editingID:String?
+    @State private var showWeekly = false
     private var nameWidth:CGFloat {store.prefs.panelWidth<580 ? 124 : 140}
     private var weekWidth:CGFloat {store.prefs.panelWidth<580 ? 86 : 100}
     var body:some View {
+        if showWeekly {
+            QuotaPlanView(store:store,openSettings:openSettings,backToToday:{withAnimation(Motion.feedback){showWeekly = false}})
+        } else {
+            todayBody
+        }
+    }
+    private var todayBody:some View {
         let plan = store.currentPlan
         let accounts = plan.accounts.sorted{a,b in (store.prefs.streams.firstIndex(where:{$0.id == a.id}) ?? 0)<(store.prefs.streams.firstIndex(where:{$0.id == b.id}) ?? 0)}
-        ScrollView {
+        return ScrollView {
             VStack(alignment:.leading,spacing:12) {
-                HStack {
-                    Text(Date().formatted(.dateTime.month(.defaultDigits).day().weekday())).font(.system(size:11,weight:.medium))
+                HStack(spacing:8) {
+                    HStack(spacing:2) {
+                        Button {withAnimation(Motion.feedback){showWeekly = false}} label:{
+                            Text("오늘 목표").font(.system(size:10,weight:.semibold)).padding(.horizontal,8).frame(height:22).background(Color.white.opacity(0.14),in:RoundedRectangle(cornerRadius:5))
+                        }.buttonStyle(TeumTogglePressStyle()).foregroundStyle(Ink.text)
+                        Button {withAnimation(Motion.feedback){showWeekly = true}} label:{
+                            Text("주간 계획").font(.system(size:10,weight:.regular)).padding(.horizontal,8).frame(height:22)
+                        }.buttonStyle(TeumTogglePressStyle()).foregroundStyle(Ink.secondary)
+                    }.padding(2).background(Color.white.opacity(0.05),in:RoundedRectangle(cornerRadius:7))
+                    Text(Date().formatted(.dateTime.month(.defaultDigits).day().weekday())).font(.system(size:10)).foregroundStyle(Ink.secondary).lineLimit(1)
                     Spacer()
-                    Text("목표 수치를 눌러 조정").font(.system(size:9)).foregroundStyle(Ink.secondary)
                     PlanOptionsButton(store:store,openSettings:openSettings)
                 }.frame(height:28)
-                PlanRecommendation(plan:plan,otherTitle:"배분 계획"){store.navigation.go(to:3)}
+                PlanRecommendation(plan:plan,otherTitle:"주간 계획"){withAnimation(Motion.feedback){showWeekly = true}}
                 if let day = goals.today,!accounts.isEmpty {
                     tableHeader
                     VStack(spacing:0) {

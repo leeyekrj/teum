@@ -68,13 +68,14 @@ struct SettingsView:View {
     @Namespace private var navigation
     @Namespace private var modeSelection
     var initialAccount:String? = nil
+    var initialExecutionSubtab:Int = 1
     var loginChanged:(Bool)->Void
     var quit:()->Void
-    init(store:QuotaStore,loginChanged:@escaping(Bool)->Void = {_ in},quit:@escaping()->Void = {},initialTab:Int = 1,initialAccount:String? = nil) {
-        self.initialAccount = initialAccount;self.store = store;self.loginChanged = loginChanged;self.quit = quit;_tab = State(initialValue:initialTab)
+    init(store:QuotaStore,loginChanged:@escaping(Bool)->Void = {_ in},quit:@escaping()->Void = {},initialTab:Int = 1,initialAccount:String? = nil,initialExecutionSubtab:Int = 1) {
+        self.initialAccount = initialAccount;self.initialExecutionSubtab = initialExecutionSubtab;self.store = store;self.loginChanged = loginChanged;self.quit = quit;_tab = State(initialValue:initialTab)
     }
     private var title:String {tab == 7 ? "AI 실행" : tab == 0 ? "계정과 순서" : tab == 1 ? "나만의 노치" : tab == 3 ? "표시할 정보" : tab == 4 ? "연결" : tab == 5 ? "세션 알림" : tab == 6 ? "사용 목표와 우선순위" : "알림과 실행"}
-    private var subtitle:String {tab == 7 ? "동시 실행은 자유롭게, 절약 모드는 선택해서 사용합니다." : tab == 0 ? "AI 계정을 원하는 순서로 놓으세요." : tab == 1 ? "작게 머물다가, 필요한 순간 펼쳐집니다." : tab == 3 ? "각 계정에서 보고 싶은 사용량만 고릅니다." : tab == 4 ? "사용 중인 CLI와 앱의 로그인 상태를 확인합니다." : tab == 5 ? "이번 작업에서만 약속한 조건을 확인합니다." : tab == 6 ? "자동 배분에 나의 선호와 일일 목표를 더합니다." : "알림은 필요한 계정에서만 받으세요."}
+    private var subtitle:String {tab == 7 ? "절약 모드와 멀티 에이전트 분배 규칙을 관리합니다." : tab == 0 ? "AI 계정을 원하는 순서로 놓으세요." : tab == 1 ? "작게 머물다가, 필요한 순간 펼쳐집니다." : tab == 3 ? "각 계정에서 보고 싶은 사용량만 고릅니다." : tab == 4 ? "사용 중인 CLI와 앱의 로그인 상태를 확인합니다." : tab == 5 ? "이번 작업에서만 약속한 조건을 확인합니다." : tab == 6 ? "자동 배분에 나의 선호와 일일 목표를 더합니다." : "알림은 필요한 계정에서만 받으세요."}
     var body:some View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:6) {
@@ -107,7 +108,7 @@ struct SettingsView:View {
                         else if tab == 4 {ConnectionSettings(store:store)}
                         else if tab == 5 {SessionWatchSettings(directory:store.directory,streams:store.prefs.streams)}
                         else if tab == 6 {DailyGoalSettings(store:store)}
-                        else if tab == 7 {AIExecutionSettings(directory:store.directory,streams:store.prefs.streams)}
+                        else if tab == 7 {AIExecutionSettings(directory:store.directory,streams:store.prefs.streams,store:store,initialSubtab:initialExecutionSubtab)}
                         else {alerts}
                     }.padding(.horizontal,30).padding(.bottom,24)
                         .frame(maxWidth:.infinity,alignment:.leading)

@@ -274,6 +274,8 @@ enum WindowLogic {
     var panelInteractions = 0
     lazy var tokenHistory = TokenHistoryStore(directory:directory,fixture:ephemeral,deferred:!ephemeral)
     lazy var dailyGoals = DailyGoalsStore(directory:directory,ephemeral:ephemeral)
+    lazy var router = RouterPolicyStore(directory:directory,ephemeral:ephemeral)
+    lazy var modelCatalog = LocalModelCatalog(directory:directory,ephemeral:ephemeral)
     var currentPlan:QuotaPlan {QuotaPlanner.build(prefs:prefs,readings:readings,dailyRemaining:dailyGoals.remaining,capacity:capacity.estimates.compactMapValues(\.tokensPerPoint))}
     /// Estimated size of 1%p per account, and the weekly samples behind it.
     @Published var capacity = CapacityBook()
@@ -417,7 +419,11 @@ enum WindowLogic {
         source.setEventHandler {[weak self] in
             guard let self else { return }
             self.externalDebounce?.cancel()
-            let work = DispatchWorkItem {[weak self] in _ = self?.mergeExternalReadings() }
+            let work = DispatchWorkItem {[weak self] in
+                guard let self else { return }
+                _ = self.mergeExternalReadings()
+                self.router.syncFromDisk()
+            }
             self.externalDebounce = work
             DispatchQueue.main.asyncAfter(deadline:.now()+0.08,execute:work)
         }

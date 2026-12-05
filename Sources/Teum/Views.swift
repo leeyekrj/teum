@@ -75,17 +75,19 @@ struct QuotaPanel: View {
     let settings: () -> Void
     let accountSettings: (String) -> Void
     let planSettings: () -> Void
+    let routingSettings: () -> Void
     let close: () -> Void
     var demo = false
     var embedded = false
     var initialPage:Int = 0
     var cameraGap:CGFloat = 0
     var heightOverride:CGFloat? = nil
-    init(store:QuotaStore,held:Bool,toggleHold:@escaping ()->Void,settings:@escaping ()->Void,close:@escaping ()->Void,demo:Bool = false,initialSelection:String? = nil,initialPage:Int = 0,embedded:Bool = false,cameraGap:CGFloat = 0,heightOverride:CGFloat? = nil,accountSettings:((String)->Void)? = nil,planSettings:(()->Void)? = nil) {
+    init(store:QuotaStore,held:Bool,toggleHold:@escaping ()->Void,settings:@escaping ()->Void,close:@escaping ()->Void,demo:Bool = false,initialSelection:String? = nil,initialPage:Int = 0,embedded:Bool = false,cameraGap:CGFloat = 0,heightOverride:CGFloat? = nil,accountSettings:((String)->Void)? = nil,planSettings:(()->Void)? = nil,routingSettings:(()->Void)? = nil) {
         self.store = store;_navigation = ObservedObject(wrappedValue:store.navigation)
         _held = State(initialValue:held);self.toggleHold = toggleHold;self.settings = settings;self.accountSettings = accountSettings ?? {_ in settings()};self.close = close;self.demo = demo
         self.embedded = embedded;self.initialPage = initialPage;self.cameraGap = cameraGap;self.heightOverride = heightOverride
         self.planSettings = planSettings ?? settings
+        self.routingSettings = routingSettings ?? settings
         _selection = State(initialValue:PanelSelection(initialSelection))
     }
     var body: some View {
@@ -129,7 +131,7 @@ struct QuotaPanel: View {
         switch page {
         case 1:content = AnyView(HistoryPage(store:store))
         case 2:content = AnyView(DailyGoalProgress(store:store,goals:store.dailyGoals,openSettings:planSettings))
-        case 3:content = AnyView(QuotaPlanView(store:store,openSettings:planSettings))
+        case 3:content = AnyView(AgentDistributionView(store:store,router:store.router,openSettings:routingSettings))
         default:content = AnyView(QuotaSummaryPage(store:store,selection:selection,demo:demo,settings:settings,accountSettings:accountSettings))
         }
         let host = InteractiveHost(rootView:PageSurface(content:content))
@@ -141,7 +143,8 @@ struct QuotaPanel: View {
         if page != 0,selection.account != nil {selection.account = nil}
         switch page {
         case 1:Task {await store.tokenHistory.load(streams:store.prefs.streams)}
-        case 2,3:store.dailyGoals.observe(prefs:store.prefs,readings:store.readings)
+        case 2:store.dailyGoals.observe(prefs:store.prefs,readings:store.readings)
+        case 3:store.router.syncFromDisk()
         default:break
         }
     }
@@ -157,7 +160,7 @@ struct QuotaPanel: View {
     private var title:some View {
         HStack(spacing:7) {
             Text("Teum").font(.system(size:21,weight:.semibold)).fixedSize()
-            Text(demo ? "예시 데이터" : navigation.page == 1 ? "로컬 기록" : navigation.page == 2 ? "오늘의 목표" : navigation.page == 3 ? "배분 계획" : "남은 사용량").font(.system(size:11)).foregroundStyle(Ink.secondary).lineLimit(1)
+            Text(demo ? "예시 데이터" : navigation.page == 1 ? "로컬 기록" : navigation.page == 2 ? "오늘의 목표" : navigation.page == 3 ? "에이전트 배분" : "남은 사용량").font(.system(size:11)).foregroundStyle(Ink.secondary).lineLimit(1)
         }
     }
     private var toolbar:some View {
@@ -204,7 +207,7 @@ struct QuotaPanel: View {
     }
     private var footerRight:String {
         if navigation.page == 2 {return "관측 사용 · %p 기준"}
-        if navigation.page == 3 {return "예상 배분 · %p 기준"}
+        if navigation.page == 3 {return "페이스 × 가중치 기준"}
         if navigation.page == 1 {return "이 Mac의 CLI 기록"}
         if store.saveError != nil {return "저장 실패"}
         if !store.warningStreams.isEmpty {return "잔여 \(Int(store.prefs.threshold))% 이하 \(store.warningStreams.count)개"}

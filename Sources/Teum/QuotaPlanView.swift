@@ -5,21 +5,31 @@ struct QuotaPlanView:View {
     @ObservedObject var store:QuotaStore
     @ObservedObject var goals:DailyGoalsStore
     var openSettings:()->Void
+    var backToToday:(()->Void)?
     @State private var selectedDay = 0
     private var nameWidth:CGFloat {store.prefs.panelWidth<580 ? 124 : 140}
-    init(store:QuotaStore,openSettings:@escaping()->Void = {}) {self.store = store;self.goals = store.dailyGoals;self.openSettings = openSettings}
+    init(store:QuotaStore,openSettings:@escaping()->Void = {},backToToday:(()->Void)? = nil) {self.store = store;self.goals = store.dailyGoals;self.openSettings = openSettings;self.backToToday = backToToday}
     var body:some View {
         let plan = store.currentPlan
         let values = plan.days.map{Dictionary(uniqueKeysWithValues:plan.allocations(day:$0).map{($0.id,$0)})}
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 HStack(spacing:8) {
-                    Text(store.prefs.planHorizon == "week" ? "이번 주" : "앞으로 7일").font(.system(size:11,weight:.medium))
+                    if let backToToday {
+                        HStack(spacing:2) {
+                            Button(action:backToToday) {
+                                Text("오늘 목표").font(.system(size:10,weight:.regular)).padding(.horizontal,8).frame(height:22)
+                            }.buttonStyle(TeumTogglePressStyle()).foregroundStyle(Ink.secondary)
+                            Text("주간 계획").font(.system(size:10,weight:.semibold)).padding(.horizontal,8).frame(height:22).background(Color.white.opacity(0.14),in:RoundedRectangle(cornerRadius:5)).foregroundStyle(Ink.text)
+                        }.padding(2).background(Color.white.opacity(0.05),in:RoundedRectangle(cornerRadius:7))
+                    } else {
+                        Text(store.prefs.planHorizon == "week" ? "이번 주" : "앞으로 7일").font(.system(size:11,weight:.medium))
+                    }
                     Text(plan.now.formatted(.dateTime.month(.defaultDigits).day())+"–"+plan.end.formatted(.dateTime.month(.defaultDigits).day())).font(.system(size:9)).foregroundStyle(Ink.secondary)
                     Spacer(minLength:4)
                     PlanOptionsButton(store:store,openSettings:openSettings)
                 }.frame(height:28)
-                PlanRecommendation(plan:plan,otherTitle:"오늘 목표"){store.navigation.go(to:2)}
+                PlanRecommendation(plan:plan,otherTitle:"오늘 목표"){if let backToToday {backToToday()} else {store.navigation.go(to:2)}}
                 if !plan.accounts.isEmpty {
                     dayHeader(plan)
                     VStack(spacing:0) {

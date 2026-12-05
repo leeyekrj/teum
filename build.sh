@@ -17,6 +17,10 @@ cp build/Teum.icns "$app/Contents/Resources/Teum.icns"
 ditto Sources/Teum/Resources/logos "$app/Contents/Resources/logos"
 mkdir -p "$app/Contents/Resources/cli"
 cp cli/teum_cli.py "$app/Contents/Resources/cli/teum_cli.py"
+cp cli/router.py "$app/Contents/Resources/cli/router.py"
+cp cli/install.py "$app/Contents/Resources/cli/install.py"
+ditto cli/skill "$app/Contents/Resources/cli/skill"
+rm -rf "$app/Contents/Resources/cli/__pycache__"
 cat > "$app/Contents/Resources/icon-source.txt" <<'SOURCE'
 원본: scripts/icon.swift. AppKit NSBezierPath로 직접 그린 일곱 개 잔여량 막대.
 외부 사진·스톡·생성형 이미지 없음. iconutil로 Teum.icns 패키징.
@@ -31,8 +35,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Teum</string>
 <key>CFBundleIconFile</key><string>Teum.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.6</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>1.0.7</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

@@ -42,7 +42,7 @@ final class StatusHover: NSObject {
     @objc func mouseExited(with event:NSEvent) { leave?() }
 }
 
-@MainActor final class AppDelegate: NSObject,NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject,NSApplicationDelegate,NSWindowDelegate {
     let store:QuotaStore = {
         let args = CommandLine.arguments
         if args.contains("--page-render-test"),let i = args.firstIndex(of:"--live-data"),i+1<args.count {
@@ -200,6 +200,14 @@ final class StatusHover: NSObject {
             self.queueNotices(self.noticeEngine.events(prefs:self.store.prefs,readings:self.store.readings,goals:self.store.dailyGoals.today))
         }
         store.previewNotice = {[weak self] notice in self?.queueNotices([notice])}
+        store.router.onNewRouteEvent = {[weak self] event in
+            guard let self else{return}
+            let topID = event.allocation.max(by:{a,b in a.value == b.value ? a.key > b.key : a.value < b.value})?.key
+            let stream = topID.flatMap{id in self.store.prefs.streams.first(where:{$0.id == id})} ?? self.store.prefs.streams.first ?? Stream.defaults[0]
+            let detail = "\(event.role) · \(event.summaryText(streams:self.store.prefs.streams))"
+            let notice = IslandNotice(stream:stream,windowID:"route:"+event.id,kind:.route,before:Double(event.count),remaining:Double(event.count),detail:detail)
+            self.queueNotices([notice])
+        }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown]) {[weak self] _ in
             Task { @MainActor in self?.outsideClick() }
         }
@@ -394,7 +402,7 @@ final class StatusHover: NSObject {
     }
     private func replacePanelContent() {
         guard let panel else{return}
-        let root = QuotaPanel(store:store,held:held,toggleHold:{[weak self] in guard let self else{return};self.held.toggle()},settings:{[weak self] in self?.showSettings()},close:{[weak self] in self?.hidePanel()},embedded:islandExpanded,cameraGap:islandExpanded ? notch?.width ?? 196 : 0,accountSettings:{[weak self] id in self?.showAccountSettings(id)},planSettings:{[weak self] in self?.openSettings(tab:6)})
+        let root = QuotaPanel(store:store,held:held,toggleHold:{[weak self] in guard let self else{return};self.held.toggle()},settings:{[weak self] in self?.showSettings()},close:{[weak self] in self?.hidePanel()},embedded:islandExpanded,cameraGap:islandExpanded ? notch?.width ?? 196 : 0,accountSettings:{[weak self] id in self?.showAccountSettings(id)},planSettings:{[weak self] in self?.openSettings(tab:6)},routingSettings:{[weak self] in self?.openSettings(tab:7,executionSubtab:1)})
         if islandExpanded,let n = notch {
             let header = NSHostingView(rootView:NotchStrip(store:store,notchWidth:n.width,height:n.height));header.sizingOptions = []
             let detail:NSView
@@ -474,24 +482,40 @@ final class StatusHover: NSObject {
     }
     @objc private func showSettings() {openSettings(tab:1)}
     private func showAccountSettings(_ id:String) {openSettings(tab:0,account:id)}
-    private func openSettings(tab:Int,account:String? = nil) {
+    private func openSettings(tab:Int,account:String? = nil,executionSubtab:Int = 1) {
         hidePanel()
         if settingsWindow == nil {
             let w = NSWindow(contentRect:NSRect(x:0,y:0,width:880,height:680),styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
             w.title = "Teum 설정";w.titleVisibility = .hidden;w.titlebarAppearsTransparent = true;w.isReleasedWhenClosed = false;w.appearance = NSAppearance(named:.darkAqua)
             w.setFrame(NSRect(x:0,y:0,width:880,height:680),display:false);w.isMovableByWindowBackground = true
+            w.delegate = self
             w.center();settingsWindow = w
         }
         if let w = settingsWindow {
-            let host = NSHostingView(rootView:SettingsView(store:store,loginChanged:{[weak self] enabled in self?.setLogin(enabled)},quit:{NSApp.terminate(nil)},initialTab:tab,initialAccount:account))
+            let host = NSHostingView(rootView:SettingsView(store:store,loginChanged:{[weak self] enabled in self?.setLogin(enabled)},quit:{NSApp.terminate(nil)},initialTab:tab,initialAccount:account,initialExecutionSubtab:executionSubtab))
             host.sizingOptions = [];host.frame = NSRect(x:0,y:0,width:880,height:680)
             w.contentView = host
             var frame = w.frame;frame.size = NSSize(width:880,height:680);w.setFrame(frame,display:false)
             host.layoutSubtreeIfNeeded()
             if !w.isVisible {w.alphaValue = 0}
+            if !CommandLine.arguments.contains("--ui-smoke") && !CommandLine.arguments.contains("--menu-bar-test") {
+                NSApp.setActivationPolicy(.regular)
+            }
             w.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
             NSAnimationContext.runAnimationGroup {ctx in ctx.duration = 0.16;w.animator().alphaValue = 1}
         }
+    }
+    func windowWillClose(_ notification:Notification) {
+        if let closed = notification.object as? NSWindow,closed === settingsWindow {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
+        if let w = settingsWindow,w.isVisible {
+            w.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+            return true
+        }
+        return false
     }
     private func setLogin(_ enabled:Bool) {
         do {
@@ -509,6 +533,7 @@ final class StatusHover: NSObject {
     }
     private func noticeAllowed(_ notice:IslandNotice)->Bool {
         if notice.windowID == "preview" {return true}
+        if notice.kind == .route {return store.router.policy.enabled && store.router.policy.notchNoticeEnabled}
         guard store.prefs.islandNotices,let s = store.prefs.streams.first(where:{$0.id == notice.stream.id}),s.visible,!s.ignoredWindows.contains(notice.windowID) else{return false}
         switch notice.kind {
         case .reset,.recovery:return store.prefs.resetNotices && s.notifyReset != false
@@ -516,6 +541,7 @@ final class StatusHover: NSObject {
         case .pace:return store.prefs.paceNotices && s.warns && s.notifyLow != false
         case .goalNear:return store.prefs.goalNearNotices && s.warns && s.notifyLow != false
         case .goalReached:return store.prefs.goalReachedNotices && s.warns && s.notifyLow != false
+        case .route:return store.router.policy.enabled && store.router.policy.notchNoticeEnabled
         }
     }
     private func queueNotices(_ notices:[IslandNotice]) {
@@ -913,7 +939,13 @@ final class StatusHover: NSObject {
         render(SettingsView(store:sample,initialTab:6),width:880,to:out.appendingPathComponent("strategy-settings.png"))
         render(QuotaPanel(store:sample,held:true,toggleHold:{},settings:{},close:{},demo:true,initialPage:2,embedded:true,cameraGap:196),width:604,to:out.appendingPathComponent("strategy-goals.png"))
         sample.panelPage = 3
+        sample.router.policy.enabled = false
+        render(QuotaPanel(store:sample,held:true,toggleHold:{},settings:{},close:{},demo:true,initialPage:3,embedded:true,cameraGap:196),width:604,to:out.appendingPathComponent("agents-off.png"))
+        sample.router.policy.enabled = true
         render(QuotaPanel(store:sample,held:true,toggleHold:{},settings:{},close:{},demo:true,initialPage:3,embedded:true,cameraGap:196),width:604,to:out.appendingPathComponent("strategy-plan.png"))
+        render(SettingsView(store:sample,initialTab:7,initialExecutionSubtab:1),width:880,to:out.appendingPathComponent("agent-routing-settings.png"))
+        let routeNotice = IslandNotice(stream:sample.prefs.streams[0],windowID:"preview",kind:.route,before:4,remaining:4,detail:"subagent · AGY 일반 2 · 코덱스 2")
+        render(IslandNoticeView(notice:routeNotice,settled:true),width:604,to:out.appendingPathComponent("notice-route.png"))
         if let account = sample.currentPlan.accounts.first(where:{$0.id == stream.id}) {render(GoalTargetEditor(store:sample,goals:sample.dailyGoals,account:account,openSettings:{}),width:280,to:out.appendingPathComponent("strategy-quick.png"))}
         sample.tokenHistory.period = .week
         render(TokenHistoryView(history:sample.tokenHistory,streams:sample.prefs.streams,initialDay:sample.tokenHistory.report().daily.last?.day),width:604,to:out.appendingPathComponent("chart-highlight.png"))
@@ -1080,6 +1112,9 @@ final class StatusHover: NSObject {
         render(QuotaPanel(store:planDemo,held:true,toggleHold:{},settings:{},close:{},demo:true,initialPage:2,embedded:true,cameraGap:196),width:604,to:out.appendingPathComponent("goals-normal.png"))
         planDemo.panelPage = 3
         render(QuotaPanel(store:planDemo,held:true,toggleHold:{},settings:{},close:{},demo:true,initialPage:3,embedded:true,cameraGap:196),width:604,to:out.appendingPathComponent("plan-normal.png"))
+        render(SettingsView(store:planDemo,initialTab:7,initialExecutionSubtab:1),width:880,to:out.appendingPathComponent("agent-routing-settings.png"))
+        let routeNotice = IslandNotice(stream:planDemo.prefs.streams[0],windowID:"preview",kind:.route,before:4,remaining:4,detail:"subagent · 클로드 2 · AGY 일반 1 · 코덱스 1")
+        render(IslandNoticeView(notice:routeNotice,settled:true),width:604,to:out.appendingPathComponent("notice-route.png"))
         render(PlanOptionsPopover(store:planDemo,openSettings:{}).environment(\.colorScheme,.dark),width:330,to:out.appendingPathComponent("plan-options.png"))
         renderReadmeScreenshots(into:out)
         // Work basis with example estimates; restored before the later captures.

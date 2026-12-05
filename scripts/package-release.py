@@ -15,7 +15,7 @@ def run(*args):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--version', default='1.0.6')
+    p.add_argument('--version', default='1.0.7')
     p.add_argument('--test-x86_64', action='store_true')
     args = p.parse_args()
     import re
@@ -49,6 +49,9 @@ def main():
         shutil.copytree(ROOT/'Sources/Teum/Resources/logos',resources/'logos')
         (resources/'cli').mkdir()
         shutil.copy2(ROOT/'cli/teum_cli.py',resources/'cli/teum_cli.py')
+        shutil.copy2(ROOT/'cli/router.py',resources/'cli/router.py')
+        shutil.copy2(ROOT/'cli/install.py',resources/'cli/install.py')
+        shutil.copytree(ROOT/'cli/skill',resources/'cli/skill')
         info = dict(CFBundleIdentifier='io.paul.teum',CFBundleName='Teum',CFBundleDisplayName='틈',
             CFBundleExecutable='Teum',CFBundleIconFile='Teum.icns',CFBundlePackageType='APPL',
             CFBundleShortVersionString=args.version,CFBundleVersion=args.version,

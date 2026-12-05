@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 enum PanelPages {
-    static let titles = ["한도","사용 기록","오늘의 목표","배분 계획"]
+    static let titles = ["한도","사용 기록","오늘의 목표","에이전트 배분"]
     static func clamped(_ page:Int)->Int {max(0,min(titles.count-1,page))}
     static func next(_ page:Int,by step:Int)->Int {(clamped(page)+step%titles.count+titles.count)%titles.count}
 }

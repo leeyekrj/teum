@@ -308,6 +308,32 @@ def watches(args):
     print(json.dumps(result,ensure_ascii=False,indent=2) if args.json else watch_text(result['events']) if args.action=='check' else json.dumps(result,ensure_ascii=False,indent=2))
     return 0
 
+class _SelfModule:
+    """router 모듈에 넘기는 teum_cli 자기 참조 (테스트의 patch.object도 그대로 반영)."""
+    def __getattr__(self,name):
+        try: return globals()[name]
+        except KeyError: raise AttributeError(name)
+
+def _router_module():
+    try:
+        import router as module
+        return module
+    except ImportError:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path: sys.path.insert(0,here)
+        try:
+            import router as module
+            return module
+        except ImportError: return None
+
+def pacing_hint(report,stream,model,host,now=None):
+    """자동 분배 풀에 속한 세션 훅 끝의 분산 권고 한 구절. 캐시 report만 쓰며 refresh·네트워크 호출을 하지 않습니다."""
+    if host not in ['claude','agy','codex']: return ''
+    module = _router_module()
+    if module is None: return ''
+    try: return module.distribution_hint(_SelfModule(),report,stream,model,now)
+    except Exception: return ''
+
 def hook(args):
     try: data = json.loads(sys.stdin.read() or '{}')
     except ValueError: data = {}
@@ -322,11 +348,14 @@ def hook(args):
     now = time.time();p = policy()
     if args.event.lower() not in ['sessionstart','agentspawn'] and now-last.get('at',0) < p['poll_seconds']:
         emit_hook(args.host,args.event,alert);return 0
-    b = assess(status(now),stream,model)
+    report = status(now)
+    b = assess(report,stream,model)
     text = summary(b)
     if alert: text = alert+'\n'+text
     text += ' 필요할 때 teum-cli budget --host '+args.host+' --json으로 다시 확인하세요. UI 경고 제외는 사용량 정책과 별개입니다.'
     if b['recommended_model']: text += ' 현재 세션 모델은 실제 지원 경로로만 바꾸고, 새 작업은 teum-cli run으로 실행하세요.'
+    hint = pacing_hint(report,stream,model,args.host,now)
+    if hint: text += ' '+hint
     atomic_json(statefile,{'at':now,'stage':b['stage'],'stream':stream})
     emit_hook(args.host,args.event,text)
     return 0
@@ -436,6 +465,8 @@ def parser():
     s = commands.add_parser('hook',help='호스트별 캐시 기반 문맥 주입');s.add_argument('--host',required=True,choices=HOSTS);s.add_argument('--event',required=True);s.add_argument('--profile')
     s = commands.add_parser('run',help='예산에 맞춘 단발 AI 작업 실행');target(s);s.set_defaults(host=None);s.add_argument('--prompt',required=True);s.add_argument('--dry-run',action='store_true');s.add_argument('--refresh',action='store_true');s.add_argument('--no-refresh',action='store_true');s.add_argument('--queue-timeout',type=float,default=300);s.add_argument('extra',nargs=argparse.REMAINDER)
     s = commands.add_parser('policy',help='자동 조절 기준');s.add_argument('action',choices=['show','set'],nargs='?',default='show');s.add_argument('--stream',choices=list(stream_names()));s.add_argument('--conserve',type=float);s.add_argument('--critical',type=float);s.add_argument('--stop-at',type=float);s.add_argument('--auto-switch',choices=['on','off']);s.add_argument('--conserve-mode',choices=['on','off'],help='절약·긴축 모드 켜기/끄기 (기준값 보존)')
+    module = _router_module()
+    if module is not None: module.register_subparser(commands)
     return p
 
 def token_text(n):
@@ -448,6 +479,10 @@ def main(argv=None):
     args = parser().parse_args(argv)
     try:
         if args.command=='watch': return watches(args)
+        if args.command=='route':
+            module = _router_module()
+            if module is None: raise RuntimeError('router 모듈을 찾지 못했습니다.')
+            return module.handle_route(args, _SelfModule())
         if args.command == 'plan':
             proc = subprocess.run([str(native_binary()),'--plan-json','--plan-data',str(DATA)],capture_output=True,text=True,timeout=20,check=True)
             result = json.loads(proc.stdout)

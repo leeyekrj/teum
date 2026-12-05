@@ -48,12 +48,23 @@ bash /tmp/teum-install.sh
   <img src="docs/images/history.png" alt="7일간 토큰 사용 그래프와 모델별 사용 내역을 보여주는 Teum 사용 기록 화면. 예시 데이터입니다." width="720">
 </p>
 
-### 남은 한도를 오늘의 목표로
-오늘 쓸 몫을 정하고 관측한 사용량과 비교합니다. 배분 계획에서는 다음 리셋까지 계정별로 얼마나 쓸 수 있을지 살펴봅니다. 미래 리셋 뒤의 사용량은 예상으로 구분합니다.
+### 남은 한도를 오늘의 목표와 주간 계획으로
+오늘 쓸 몫을 정하고 관측한 사용량과 비교합니다. 같은 페이지 상단의 **주간 계획** 토글로 전환하면 다음 리셋까지 계정별로 얼마나 쓸 수 있을지 7일 표로 바로 살펴봅니다. 미래 리셋 뒤의 사용량은 예상으로 구분합니다.
 
 <p align="center">
   <img src="docs/images/goals.png" alt="계정별 주간 잔여량, 오늘 사용량과 목표, 남은 몫을 비교하는 Teum 목표 화면. 예시 데이터입니다." width="720">
 </p>
+
+### 여러 AI에 서브에이전트 나눠 쓰기 (선택 기능)
+Claude Code·Codex·Antigravity·Kiro 등 여러 AI 계정을 함께 쓰는 경우, 남은 한도·리셋 일정·실측 추정 토큰량(1%p당 환산 토큰)에 맞춰 병렬 서브에이전트를 자동 배분할 수 있습니다. **기본은 꺼져 있으며**, 패널 4번 페이지(**에이전트 배분**)의 **지금 켜기** 버튼이나 **설정 → AI 실행 → 에이전트 분배**에서 원할 때 켜서 사용합니다.
+
+<p align="center">
+  <img src="docs/images/agents.png" alt="계정별 실시간 배분 비율(%), 유효 페이스와 가중치, 역할별 1순위를 보여주는 Teum 에이전트 배분 화면. 예시 데이터입니다." width="720">
+</p>
+
+- **3단 모델 번역 (`--tier low | mid | high`)**: 계정별 카드에서 경량·기본·상위 모델을 로컬 CLI 목록에서 바로 골라 두면, 오케스트레이터가 AI별 모델명을 외우지 않고 `--tier low / mid / high`만 넘겨도 각 계정에 맞는 실행 명령으로 자동 번역됩니다.
+- **추정 토큰량 기반 자동 가중치 + 수동 배수 우선**: 각 AI 회사의 한도 크기가 바뀌어도 Teum의 실측 추정 토큰량으로 비중을 자동 보정하며, 필요 시 계정별 수동 배수나 수동 전용(자동 배분 제외)을 지정할 수 있습니다.
+- **실시간 노치 배분 알림**: 오케스트레이션 배분이 실행되면 노치에 짧은 배분 요약 토스트가 뜨고(설정에서 끄기 가능), 4번 페이지에 최근 24시간 배분 이력이 남습니다.
 
 ### 내 작업에 맞는 노치
 작게 숫자만 띄우거나 미니 막대로 보고, 필요할 때 펼칩니다. 표시할 계정·순서·색·여백·리셋 시각과 경고 기준을 직접 고릅니다. 알림은 리셋·부족·소진과 세션별 조건을 설정할 수 있습니다.
@@ -85,6 +96,7 @@ teum-cli status --json
 teum-cli refresh
 teum-cli budget --host codex --json
 teum-cli plan --json
+teum-cli route --role subagent --tier low --count 6 --json
 teum-cli doctor
 ```
 기존 세션에 주는 훅은 권고 문맥입니다. `teum-cli run`으로 시작한 단발 작업에만 실행 대기·모델 선택·소진 시 중단이 적용됩니다. [CLI와 선택적 AI 훅 설치](cli/README.md)를 참고하세요.
@@ -108,7 +120,7 @@ zsh build.sh
 build/Teum.app/Contents/MacOS/Teum --self-test
 python3 -m unittest discover -s cli/tests
 ```
-Universal 릴리스 제작: `python3 scripts/package-release.py --version 1.0.6`. 두 아키텍처를 빌드하므로 시간이 더 걸립니다. 패키지는 `dist/`에 생성됩니다.
+Universal 릴리스 제작: `python3 scripts/package-release.py --version 1.0.7`. 두 아키텍처를 빌드하므로 시간이 더 걸립니다. 패키지는 `dist/`에 생성됩니다.
 
 ## 라이선스
 Teum은 [MIT License](LICENSE)로 배포합니다. 사용량 수집기와 모델 일부는 QuotaBar의 MIT 소스에서 가져왔습니다. QuotaBar·OpenUsage·CodexBar·codex-island·theSVG의 [출처와 라이선스 고지](THIRD_PARTY_NOTICES.md)를 소스와 앱 배포본에 포함합니다. Teum은 공급자들의 공식·제휴·후원 앱이 아닙니다.
